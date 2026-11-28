@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The sandbox's end-to-end test runs on Linux in CI (CI and docs only).** A new `sandbox-e2e` workflow runs
+  `tests/test-sandbox-egress.py` with `HARNESS_E2E=1` on Ubuntu, on the runner's Docker and on rootless Docker,
+  nightly, by hand and on pull requests that change the sandbox. It needs no secret and is not a required check. Every
+  check passes on rootful Docker. On rootless Docker the network checks pass (allowlist, DNS refusal, denial log) and
+  those that cross the bind-mounted workspace fail, because the agent's uid and the host's user map to different
+  owners there; that job is `continue-on-error`. No behaviour changed.
 - `next --json` now gives every `blocked` answer the `escalations` field the contract declares for that step, an
   empty list when the task has none. A task waiting for its `(after: ...)` prerequisites, or for an external write
   to be reconciled, answered without it. Contract version 1 is unchanged.
