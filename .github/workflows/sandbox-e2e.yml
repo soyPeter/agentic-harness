@@ -32,9 +32,10 @@ jobs:
         docker: [rootful, rootless]
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # Under rootless Docker the host's user is root in the container and the agent's uid is a subordinate uid on the
-    # host, so neither side can write what the other wrote in the bind-mounted workspace (docs/development.md). The
-    # job shows how far rootless gets without failing the run.
+    # The sandbox doesn't support rootless Docker yet: the host's user is root in the container and the agent's uid is a
+    # subordinate uid on the host, so neither side can write what the other wrote in the bind-mounted workspace
+    # (docs/development.md). The rootless job may fail without failing the run. Its check would still show red, so its
+    # test and probe steps may fail too, and its summary and a warning show what failed.
     continue-on-error: ${{ matrix.docker == 'rootless' }}
     env:
       DOCKER_MODE: ${{ matrix.docker }}
@@ -95,6 +96,8 @@ jobs:
           fi
 
       - name: Run the sandbox end-to-end test
+        id: e2e
+        continue-on-error: ${{ matrix.docker == 'rootless' }}
         env:
           HARNESS_E2E: "1"
         run: |
@@ -107,21 +110,45 @@ jobs:
 
       - name: Show how rootless Docker maps the workspace's owner
         if: always() && matrix.docker == 'rootless'
+        continue-on-error: true
         run: |
-          image=$(sed -n 's/^ARG HARNESS_SANDBOX_IMAGE=//p' .devcontainer/harness-agent/Dockerfile)
-          probe="$RUNNER_TEMP/owner-probe"
-          git init -q "$probe"
-          echo "host: uid $(id -u) owns the workspace (uid $(stat -c %u "$probe"))"
-          # 1001 is the agent's uid in the harness-agent image: useradd after the base image's node user (1000).
-          docker run --rm --user 1001:1001 -v "$probe:/workspace" "$image" sh -c '
-            echo "container: uid map $(tr -s " " < /proc/self/uid_map | tr "\n" ";")"
-            echo "container: uid $(id -u) sees the workspace owned by uid $(stat -c %u /workspace)"
-            touch /workspace/written-inside
-            git -C /workspace status --short' || true
-          chmod -R a+rwX "$probe"
-          docker run --rm --user 1001:1001 -v "$probe:/workspace" "$image" mkdir /workspace/made-inside
-          echo "host: what the agent made is owned by uid $(stat -c %u "$probe/made-inside")"
-          touch "$probe/made-inside/written-on-host" || true
+          {
+            image=$(sed -n 's/^ARG HARNESS_SANDBOX_IMAGE=//p' .devcontainer/harness-agent/Dockerfile)
+            probe="$RUNNER_TEMP/owner-probe"
+            git init -q "$probe"
+            echo "host: uid $(id -u) owns the workspace (uid $(stat -c %u "$probe"))"
+            # 1001 is the agent's uid in the harness-agent image: useradd after the base image's node user (1000).
+            docker run --rm --user 1001:1001 -v "$probe:/workspace" "$image" sh -c '
+              echo "container: uid map $(tr -s " " < /proc/self/uid_map | tr "\n" ";")"
+              echo "container: uid $(id -u) sees the workspace owned by uid $(stat -c %u /workspace)"
+              touch /workspace/written-inside
+              git -C /workspace status --short' || true
+            chmod -R a+rwX "$probe"
+            docker run --rm --user 1001:1001 -v "$probe:/workspace" "$image" mkdir /workspace/made-inside
+            echo "host: what the agent made is owned by uid $(stat -c %u "$probe/made-inside")"
+            touch "$probe/made-inside/written-on-host" || true
+          } 2>&1 | tee "$RUNNER_TEMP/owner-probe.log"
+
+      - name: Summarize the rootless result
+        if: always() && matrix.docker == 'rootless'
+        env:
+          OUTCOME: ${{ steps.e2e.outcome }}
+        run: |
+          {
+            echo "## sandbox-e2e (rootless): the test's outcome is $OUTCOME"
+            echo
+            echo "The sandbox doesn't support rootless Docker yet: the host's user and the agent's uid map to different"
+            echo "owners on each side of the bind-mounted workspace (docs/development.md). This job may fail."
+            echo
+            echo '```'
+            grep -E ' \.\.\. (FAIL|ERROR)$|^(Ran |OK|FAILED)' "$RUNNER_TEMP/sandbox-e2e.log" || true
+            echo
+            cat "$RUNNER_TEMP/owner-probe.log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$OUTCOME" != success ]; then
+            echo "::warning title=sandbox-e2e (rootless)::the sandbox test failed under rootless Docker, which the sandbox doesn't support yet; see the job summary"
+          fi
 
       - name: Show the netfilter modules the host kernel has loaded
         if: always()
