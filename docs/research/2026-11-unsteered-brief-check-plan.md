@@ -1,6 +1,6 @@
 # Proposed plan: measure, then check, that the judge's brief is unsteered
 
-- **Status:** Proposed. Not accepted, not implemented, and not permission to change any hook, recorder, gate, agent or test.
+- **Status:** Proposed, stopped after WP0. The read-only count ran on 2026-12-02 with Pedro's go-ahead and did not meet the bar (see "WP0 result"). Nothing is implemented, and this is not permission to change any hook, recorder, gate, agent or test.
 - **Date:** 2026-11-30 (Europe/Madrid).
 - **Target repository:** https://github.com/soyPeter/agentic-harness
 - **Location:** `docs/research/2026-11-unsteered-brief-check-plan.md`. No new ADR. If Pedro accepts a work package, the state of [ADR-008](../adr/ADR-008-harness-inside-agent-factory.md)'s judge-round hygiene amendment (item 5) is updated in the same pull request.
@@ -85,3 +85,59 @@ WP0 changes nothing. WP1 and WP2 add fields and a note: remove the hook branch a
 2. The bar for going past WP0. Suggested: more than one judge brief in ten carries earlier findings, a claim of a fix or a request to pass.
 3. Scope. Suggested: the judge only. The three lenses and the griller's later passes can follow if WP0 shows the same pattern there.
 4. After WP2, warn only or allow refusal. Suggested: warn only until there is a period of data.
+
+## Decisions recorded
+
+- **2026-12-02, decision 1.** Pedro answered "Sí, haz el recuento" to the question on the Orca item for this plan. That approves WP0 only.
+- Decisions 2 to 4 were not answered. WP0 used the suggested bar and counted lens and griller briefs next to the judge's for context.
+
+## WP0 result (2026-12-02)
+
+Read-only. No hook was run and nothing was changed. No transcript text is in this file.
+
+### What was read
+
+- Claude Code transcripts on the maintainer's machine for every project folder whose name contains `agentic-harness`, plus the pilot project `harness-pilot-docs`: 71 folders, 173 session transcripts and 111 subagent transcripts, written between 9 October and 2 December 2026.
+- 23 Codex sessions whose working directory is one of those projects.
+- The pilot's recorded verdicts in `backbone/.verdicts/` (verdict and time only).
+- The harness was at `origin/main` `6f110ce` that day. The code baseline above is still the one read at `5bb3fd0`.
+
+### Counts
+
+39 role-agent dispatches in total, all through Claude Code.
+
+- **This repository's workspaces: 19 dispatches, all to the implementer** (23 November to 1 December). No judge, lens or griller was started as a subagent there. Reviews of harness changes ran through other routes that this count did not classify.
+- **The pilot: 20 dispatches for one task (1.1) in two sessions** (24 November to 1 December): judge 2, review lens 6, griller 2, analyst 3, architect 2, scribe 2, deliverer 2, implementer 1.
+
+The ten gate briefs, sorted by hand. A brief can fall in more than one column.
+
+| Gate role | Briefs | Earlier findings or a claim of a fix | Request to pass | How the product is used | Operational notes | One-line request only |
+| --- | --- | --- | --- | --- | --- | --- |
+| Judge | 2 | 0 | 0 | 2 | 2 | 0 |
+| Review lens | 6 | 0 | 0 | 0 | 6 | 0 |
+| Griller | 2 | 0 | 0 | 0 | 0 | 2 |
+
+Every judge and lens brief also named the spec file and the range of the change, which the rule allows.
+
+**Against the bar: 0 of 2 judge briefs were steered, and 0 of 10 gate briefs.** The bar of more than one in ten is not met, so the plan stops here. WP1 to WP4 are not started.
+
+### Where the brief is visible
+
+- **At dispatch, Claude Code.** The tool is named `Agent` in all 39 dispatches, with `subagent_type` `agentic-harness:<role>` and the brief in `tool_input.prompt`. The `pre-tool-use` matcher in `plugin/claude-hooks.json` covers it. `WORKER_SPEC` in `coordinator.py` still calls it the Task tool.
+- **At stop, Claude Code.** Each subagent has its own transcript at `<session>/subagents/agent-<id>.jsonl`, with a `.meta.json` holding `agentType`, `toolUseId`, `description` and `model`. Its first user message equals the dispatch brief in 20 of 20 pilot subagents. Whether the stop hook's payload points at that file was not checked.
+- **Codex and OpenCode.** None of the 23 Codex sessions carries a judge, lens or griller brief. There is no data for either runtime.
+
+### What the count does not show
+
+- **The sample is one task.** One project, two sessions, an attended pilot. It cannot show that the rule holds in general.
+- **The risky case is absent.** Both judge rounds passed, and all six lens rounds passed. The second judge round and the three lens re-runs were repeats on a cleaned working tree, not rounds after a failed verdict. The only round after a fail is the griller's second, and its brief was the one-line request. No judge brief written after a failed judge round exists in these transcripts.
+- **Other enrolled projects were not read.** Pedro approved this repository's transcripts. The pilot was added because it is the harness's own throwaway project and the only place with gate briefs.
+
+### Two observations for the maintainer
+
+1. **Operational notes are a class the rule does not name.** Eight of the ten gate briefs tell the agent how to run the tests under the permission system, what to do with a denied command, or which untracked files belong to the change. They are not earlier findings. They do shape what the gate runs and what it counts as the change. One such note told the judge which untracked files were outside the change, and a later note by the session that supervised the pilot records that a stray file passed the judge and then blocked the commit on the code fingerprint. I did not trace that incident. Item 5 of the amendment could say whether such notes belong in the brief or in `backbone/`.
+2. **"This repository" was the wrong population.** The harness source does not run its own judge as a subagent, so a count here will stay empty. A repeat count needs a project that runs the full pipeline.
+
+### Suggested next step, not taken
+
+Repeat the same count once there are judge rounds after a failed verdict, or on another enrolled project that Pedro names. Until then this plan stays parked.

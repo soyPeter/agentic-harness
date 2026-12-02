@@ -19,6 +19,6 @@ updates.
 | [Runtime dependency and lost-write audit](2026-11-runtime-gap-audit.md) | Audit, 2026-11-15 | Its fixes implemented in 0.32.0 | [ADR-011](../adr/ADR-011-indeterminate-side-effect-outcomes.md), [ADR-017](../adr/ADR-017-task-dependency-gate.md) |
 | [An optional code-like skeleton in the spec's Architecture section](2026-11-structural-skeleton-spec-plan.md) | Plan | Proposed, parked after WP0 | [ADR-016](../adr/ADR-016-structural-skeleton-spec.md) |
 | [One dependency gate for `(after: ...)` task lines](2026-11-task-dependency-gate-plan.md) | Plan | Proposed; implemented in 0.32.0 | [ADR-017](../adr/ADR-017-task-dependency-gate.md) |
-| [Measure, then check, that the judge's brief is unsteered](2026-11-unsteered-brief-check-plan.md) | Plan | Proposed | [ADR-008](../adr/ADR-008-harness-inside-agent-factory.md) amendment, item 5 |
+| [Measure, then check, that the judge's brief is unsteered](2026-11-unsteered-brief-check-plan.md) | Plan | Proposed; stopped after WP0 (count of 2026-12-02 below the bar) | [ADR-008](../adr/ADR-008-harness-inside-agent-factory.md) amendment, item 5 |
 
 A new plan or audit gets a row here in the same pull request.
