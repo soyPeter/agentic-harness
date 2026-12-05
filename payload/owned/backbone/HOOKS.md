@@ -239,13 +239,15 @@ For each session, in this order:
 2. `printf %s "$HARNESS_AGENT_CMD"`, which reads the agent command the sandbox defines. An empty answer stops the run.
 3. The session: `timeout -k 10 <HARNESS_RUN_TASK_TIMEOUT> /bin/sh -c '<agent command>'`, with the prompt on stdin.
 
-No credential or setting value goes on the wrapper's argv. Every call gets `run`'s environment without `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`. `exec` also gets the variables the session needs, and `HARNESS_SANDBOX_ENV` lists their names, space-separated:
+No credential or setting value goes on the wrapper's argv. Every call gets `run`'s environment without the credentials `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. `exec` also gets the variables the session needs, and `HARNESS_SANDBOX_ENV` lists their names, space-separated:
 - the harness settings your environment sets, apart from `HARNESS_AGENT_CMD`, `HARNESS_SANDBOX_START` and `HARNESS_SANDBOX_CMD`;
 - `HARNESS_SANDBOX_BACKEND=external`;
 - `HARNESS_SANDBOX_EVIDENCE`, the report (below);
-- whichever credentials are set.
+- whichever of those credentials `run`'s environment sets.
 
-The wrapper forwards exactly those names into the agent's container, with the values from its own environment, and nothing else. Every name matches `HARNESS_[A-Z0-9_]+`, `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`.
+The wrapper forwards exactly those names into the agent's container, and nothing else. Every name matches `HARNESS_[A-Z0-9_]+`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. The values come from its own environment, apart from the credentials'. The harness only names the credentials, so the wrapper may take their values from its own root-only sources instead, for example root-only files under `/run`. It may set them in the agent's container from there even when `HARNESS_SANDBOX_ENV` doesn't name them, as when `run`'s environment holds no credential. Either way they reach the container in its environment, never on an argv, and logs and evidence hold only their names. The report has no field for `credential_mode`. The judge pass records `env` when one of the three credentials is set in the agent's container, and `login` otherwise. So a wrapper that sets them as environment variables gets `env`.
+
+Sessions that run Codex need `OPENAI_API_KEY`, and Codex's API host on the egress allowlist. That host is `api.openai.com`, which Codex CLI calls with an API key unless `OPENAI_BASE_URL` names another. Add it to `HARNESS_FIREWALL_ALLOW` on the `egress` service of the root-owned definition the wrapper builds from. Only you set it: the wrapper never builds from the workspace's copy, and agents can't change `.devcontainer/harness-agent/` either. The allowlist changes, so `allowlist_hash` changes with it.
 
 `up`'s report has six required fields, all strings. Other keys are ignored and not recorded:
 

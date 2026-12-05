@@ -32,7 +32,8 @@ except ImportError:
 
 HARNESS = Path(__file__).resolve().parents[1]
 ISOLATION = ("none", "custom", "container", "userspace-kernel", "microVM", "dedicated-VM")
-CREDENTIALS = {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-token-q7Zt41", "ANTHROPIC_API_KEY": "api-key-W3kx90"}
+CREDENTIALS = {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-token-q7Zt41", "ANTHROPIC_API_KEY": "api-key-W3kx90",
+               "OPENAI_API_KEY": "openai-key-R8mv52"}
 # A harmless setting with a value no argv word holds by chance.
 SETTING = ("HARNESS_SKILL_MAX_AGE", "987654")
 REPORT = {"isolation_class": "container", "base_image_digest": "sha256:" + "a" * 64,
@@ -318,6 +319,59 @@ class Session(unittest.TestCase):
         self.assertIn("the sandbox wrapper (HARNESS_SANDBOX_CMD) reported this evidence, and the harness trusts it "
                       "without checking: backend fakebox 1.2.3, handle box-41", text)
         self.assertIn("egress denials: not logged in that sandbox", text)
+
+
+class OpenAIKeyOnly(unittest.TestCase):
+    """One run of task 7.1 through the fake wrapper, with OPENAI_API_KEY and no Claude credential in the runner's
+    environment, as a Codex session has."""
+    KEY = ("OPENAI_API_KEY", CREDENTIALS["OPENAI_API_KEY"])
+
+    @classmethod
+    def setUpClass(cls):
+        cls.project = Project(cls)
+        cls.wrapper = Wrapper(cls.project.work)
+        cls.run_result = cls.project.autonomous("run", "--only", "7.1", **cls.wrapper.settings(**dict([cls.KEY])))
+        cls.calls = cls.wrapper.calls()
+
+    def test_every_exec_names_the_key_and_the_session_gets_it_in_its_environment(self):
+        exec_calls = [call for call in self.calls if call["argv"][0] == "exec"]
+
+        self.assertEqual(len(exec_calls), 3, self.run_result.stdout + self.run_result.stderr)
+        for call in exec_calls:
+            with self.subTest(argv=call["argv"][3:5]):
+                self.assertIn(self.KEY[0], call["env"]["HARNESS_SANDBOX_ENV"].split())
+        self.assertEqual(self.wrapper.agent()["env"].get(self.KEY[0]), self.KEY[1])
+
+    def test_ps_up_logs_and_down_run_without_the_key(self):
+        others = {call["argv"][0]: call["env"] for call in self.calls if call["argv"][0] != "exec"}
+
+        self.assertEqual(sorted(others), ["down", "logs", "ps", "up"])
+        for verb, env in others.items():
+            with self.subTest(verb=verb):
+                self.assertNotIn(self.KEY[0], env)
+
+    def test_the_key_goes_on_no_argv(self):
+        words = [word for call in self.calls for word in call["argv"]]
+
+        self.assertFalse([word for word in words if self.KEY[1] in word], words)
+
+    def test_no_file_in_the_project_holds_the_key_logs_events_and_verdicts_included(self):
+        files = [path for path in self.project.root.rglob("*") if path.is_file()]
+
+        self.assertTrue([path for path in files if path.name.endswith(".sandbox.log")], files)
+        self.assertIn(self.project.root / "backbone/.verdicts/7.1.judge.json", files)
+        for path in files:
+            with self.subTest(path=str(path.relative_to(self.project.root))):
+                self.assertNotIn(self.KEY[1].encode(), path.read_bytes())
+
+    def test_the_receipt_does_not_hold_the_key(self):
+        receipt = self.project.harness("receipt", "7.1")
+
+        self.assertIn("handle box-41", receipt.stdout, receipt.stdout + receipt.stderr)
+        self.assertNotIn(self.KEY[1], receipt.stdout + receipt.stderr)
+
+    def test_the_judge_pass_records_credential_mode_env(self):
+        self.assertEqual(self.project.last_sandbox()["credential_mode"], "env")
 
 
 class UnknownClass(unittest.TestCase):

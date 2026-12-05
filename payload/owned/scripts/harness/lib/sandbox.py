@@ -21,6 +21,7 @@ EVIDENCE_FIELDS = ("backend", "isolation_class", "base_image_digest", "allowlist
 # allowed differences), which the user approved: as isolated as that definition says, and no more is known.
 ISOLATION_CLASSES = ("none", "custom", "container", "userspace-kernel", "microVM", "dedicated-VM")
 CREDENTIAL_VARIABLES = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+WRAPPER_CREDENTIALS = CREDENTIAL_VARIABLES + ("OPENAI_API_KEY",)
 PINNED = re.compile(r"@(sha256:[0-9a-f]{64})$")
 NOT_ISOLATED = {"isolation_class": "none", "base_image_digest": "none", "allowlist_hash": "none", "region": "local",
                 "control_plane": "none", "credential_mode": "host", "egress_denials": None}
@@ -469,7 +470,7 @@ class External(SandboxBackend):
         return {"backend": self.name, "isolation_class": isolation_class,
                 "base_image_digest": report["base_image_digest"], "allowlist_hash": report["allowlist_hash"],
                 "region": "local", "control_plane": "external",
-                "credential_mode": "env" if any(os.environ.get(v) for v in CREDENTIAL_VARIABLES) else "login",
+                "credential_mode": "env" if any(os.environ.get(v) for v in WRAPPER_CREDENTIALS) else "login",
                 "isolation_reason": reason, "egress_denials": egress_denials(DENIALS_PATH),
                 "wrapper": {key: report[key] for key in ("backend", "backend_version", "handle")}}
 
@@ -481,12 +482,12 @@ class External(SandboxBackend):
         gets), an exec's: they, the backend, the report as HARNESS_SANDBOX_EVIDENCE and the credentials set here, with
         HARNESS_SANDBOX_ENV naming exactly these, which the wrapper forwards into the sandbox."""
         env = {key: value for key, value in os.environ.items()
-               if key not in CREDENTIAL_VARIABLES and key != EVIDENCE_VARIABLE}
+               if key not in WRAPPER_CREDENTIALS and key != EVIDENCE_VARIABLE}
         if session is None:
             return env
         forwarded = dict(session, HARNESS_SANDBOX_BACKEND=self.name)
         forwarded[EVIDENCE_VARIABLE] = json.dumps(self.report, sort_keys=True)
-        forwarded.update((key, os.environ[key]) for key in CREDENTIAL_VARIABLES if os.environ.get(key))
+        forwarded.update((key, os.environ[key]) for key in WRAPPER_CREDENTIALS if os.environ.get(key))
         env.update(forwarded)
         env[FORWARDED_VARIABLE] = " ".join(sorted(forwarded))
         return env

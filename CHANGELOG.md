@@ -13,7 +13,9 @@
     class the harness doesn't know is recorded as `custom`, which the default gate refuses for schema work.
   - **Trust.** The harness trusts the report. Judge passes record it with `backend` `external`, and the receipt says
     the wrapper reported it.
-  - **Secrets.** Credentials and settings reach `exec` only in its environment, never on the wrapper's argv.
+  - **Secrets.** Credentials (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, and for Codex `OPENAI_API_KEY`) and
+    settings reach `exec` only in its environment, never on the wrapper's argv. The wrapper may take the credentials'
+    values from its own root-only sources.
   - **Doctor.** It refuses a wrapper path that is empty, relative, not executable or inside the workspace, and, outside
     the sandbox, the backend with `HARNESS_SANDBOX_START` off.
   - **Unchanged.** `devcontainer` stays the default, as it was.
