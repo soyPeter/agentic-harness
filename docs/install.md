@@ -141,6 +141,15 @@ and a warning in supervised mode. Install the plugin at the pinned release, or m
   harness there with `python3 ~/.agentic-harness/plugins/agentic-harness/plugin/launcher.py <command>`. `pin` keeps a
   sandbox file you edited (the allowlist in `docker-compose.yml`, say) and writes the release's copy beside it as
   `<file>.harness-new`.
+- **Running under a root wrapper.** On a machine where the runner may not use Docker itself, such as a shared VM where
+  nobody is in the `docker` group, set three settings. `HARNESS_SANDBOX_BACKEND="external"` and
+  `HARNESS_SANDBOX_START="on"` select the backend. `HARNESS_SANDBOX_CMD` is the absolute path of a wrapper your
+  administrator installs root-owned, outside every workspace, for example a short script that runs the root-owned
+  program with `sudo -n` and passes on the variables `HARNESS_SANDBOX_ENV` names. `run` then brings each session's
+  sandbox up through it (`ps`, `up`, `exec`, `logs`, `down`) instead of the devcontainer CLI. The harness records the
+  isolation the wrapper reports without checking it, so the wrapper and the sandbox definition it builds from are part
+  of your trusted base. Set the three settings in the runner's environment rather than in `harness.conf`, which agents
+  in the sandbox could reach. `backbone/HOOKS.md` (Runner) has the protocol and the report's schema.
 
 ### Upgrade a thin project
 

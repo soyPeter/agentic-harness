@@ -419,3 +419,50 @@ each one is when it was built.
   and judge passes record the same evidence as a full install's. Inside the image, `doctor` reports an error, so `run`
   and `orca` refuse to start, unless the sessions would load exactly the pinned plugin. Codex and OpenCode sessions in
   a thin project's sandbox get no plugin from this; the image runs Claude Code.
+
+## Amendment (2026-12-05): an external sandbox command backend
+
+Status of this amendment: proposed; the user decides. The ADR's own Status above is unchanged.
+
+**Context.** The agents VM is one GCP VM with rootful Docker, and it puts no user in the `docker` group. So the runner
+can't call `docker` or the devcontainer CLI, which talk to the Docker socket directly. It reaches Docker only through a
+root-owned wrapper allowed by sudo. The wrapper builds from a root-owned, pinned copy of the sandbox definition, never
+the workspace's, which agents can write. Before `up` it checks the resolved Compose configuration:
+- only the egress service has NET_ADMIN or NET_RAW;
+- nothing is privileged;
+- there is no host network or host PID namespace;
+- the only bind mount is the task workspace.
+
+**Decision.**
+- **The backend.** A second backend, `external`, runs the program named by `HARNESS_SANDBOX_CMD`. It is selected by
+  `HARNESS_SANDBOX_BACKEND=external` with `HARNESS_SANDBOX_START=on`. `HARNESS_SANDBOX_CMD` is user-only: one absolute
+  path outside the workspace, run as an argument list, never through a shell.
+- **The verbs.** Five per session: `ps <repo>`, `up <repo> <task-workspace>`, `exec <repo> <handle> -- <command...>`,
+  `logs <repo> <handle>` and `down <repo> <handle>`. `backbone/HOOKS.md` (Runner) has the protocol and the report's
+  schema.
+- **The report.** `up` prints one JSON object: `isolation_class`, `base_image_digest`, `allowlist_hash`, `backend`,
+  `backend_version` and `handle`. The harness refuses an `up` whose report is missing or malformed, and one that
+  reports `none`. A class it doesn't know counts as `custom`.
+- **Trust.** The harness trusts the report: the wrapper is part of the trusted base, installed root-owned. The harness
+  checks the report's shape, not the sandbox. The report reaches each session as `HARNESS_SANDBOX_EVIDENCE`. The
+  judge-stop hook records it there (`backend` `external`, `control_plane` `external`, and the wrapper's backend,
+  version and handle), and the sandbox gate reads it there, so `HARNESS_SANDBOX_REQUIRE` works unchanged.
+- **Secrets.** No credential or setting value goes on the wrapper's argv. `exec` gets them in its environment, and
+  `HARNESS_SANDBOX_ENV` names the variables the wrapper forwards into the agent's container.
+- **The default.** `devcontainer` stays the default, unchanged.
+
+**Alternatives considered.**
+- **The devcontainer CLI run through sudo, under the existing backend.** The CLI talks to the socket and builds
+  whatever definition it is pointed at, so anyone who may sudo it gets root from one `privileged: true`.
+- **Keep the host-side isolation probe for this backend.** The probe checks a Docker container's restrictions, while a
+  wrapper may isolate another way (gVisor, a microVM). So the wrapper vouches instead.
+- **A root-owned evidence file the wrapper mounts into the container**, like the definition marker. It would resist a
+  spoofed environment better. But it duplicates what `up` reports and asks more of every wrapper, while the environment
+  is already where every user-only setting is trusted.
+
+**Consequences.**
+- Receipts can show `backend: external`. What they say about isolation is the wrapper's claim, and they say so.
+- `harness.conf` lives in the workspace, so on a shared machine the three settings belong in the runner's environment,
+  which overrides the file.
+- Follow-up: the `devcontainer` backend still passes Claude Code's credentials to `docker exec` as arguments, through
+  the devcontainer CLI's remote environment, where `ps` shows them.
