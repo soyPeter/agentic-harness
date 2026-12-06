@@ -21,6 +21,7 @@ EVIDENCE_FIELDS = ("backend", "isolation_class", "base_image_digest", "allowlist
 # allowed differences), which the user approved: as isolated as that definition says, and no more is known.
 ISOLATION_CLASSES = ("none", "custom", "container", "userspace-kernel", "microVM", "dedicated-VM")
 CREDENTIAL_VARIABLES = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+WRAPPER_CREDENTIALS = CREDENTIAL_VARIABLES + ("OPENAI_API_KEY",)
 PINNED = re.compile(r"@(sha256:[0-9a-f]{64})$")
 NOT_ISOLATED = {"isolation_class": "none", "base_image_digest": "none", "allowlist_hash": "none", "region": "local",
                 "control_plane": "none", "credential_mode": "host", "egress_denials": None}
@@ -68,6 +69,19 @@ LIMITS_AFTER = {"docker-compose.yml": b"    build: ."}
 # A build on a cold cache installs the agent CLI; a session's own timeout is enforced inside the container too.
 UP_SECONDS = 1800
 EXEC_GRACE_SECONDS = 60
+WRAPPER_SECONDS = 300
+EVIDENCE_VARIABLE = "HARNESS_SANDBOX_EVIDENCE"
+FORWARDED_VARIABLE = "HARNESS_SANDBOX_ENV"
+# What the external backend's sandbox wrapper names and reports. A handle and a repository name go back on its argv,
+# so neither can start with "-".
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+HANDLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+REPORT_FIELDS = (("isolation_class", re.compile(r"(?s).{1,64}")),
+                 ("base_image_digest", re.compile(r"sha256:[0-9a-f]{64}|unpinned|none")),
+                 ("allowlist_hash", re.compile(r"sha256:[0-9a-f]{64}|none")),
+                 ("backend", re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")),
+                 ("backend_version", re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")),
+                 ("handle", HANDLE))
 
 
 class SandboxError(Exception):
@@ -86,8 +100,31 @@ class Sandbox(object):
 
 
 class SandboxBackend(object):
-    """What every backend provides. `name` is the HARNESS_SANDBOX_BACKEND value that selects it."""
+    """What every backend provides. `name` is the HARNESS_SANDBOX_BACKEND value that selects it. start: whether the
+    runner brings a sandbox up per session (HARNESS_SANDBOX_START=on); harness: the harness command inside it;
+    reference: the engine's own copy of the sandbox definition; command: HARNESS_SANDBOX_CMD; project: the project's
+    name."""
     name = None
+
+    def __init__(self, start=False, harness=None, reference=None, command=None, project=None):
+        self.start, self.harness, self.reference = start, harness, reference
+        self.command, self.project = command, project
+
+    def starts_sandbox(self):
+        """Whether create brings a sandbox up, rather than running sessions where the runner runs."""
+        raise NotImplementedError
+
+    def start_problem(self, workspace):
+        """Why a runner here can't bring the workspace's sandbox up, or None."""
+        raise NotImplementedError
+
+    def start_plan(self):
+        """What run --dry-run says about the sandbox it would bring up."""
+        raise NotImplementedError
+
+    def session_class(self):
+        """(isolation_class, reason) of the sandbox this process runs in."""
+        raise NotImplementedError
 
     def create(self, workspace, env=None):
         """A Sandbox for the task's workspace; env is the harness settings a check inside it gets. Raises SandboxError
@@ -130,17 +167,26 @@ class Devcontainer(SandboxBackend):
     when the process shows the container's restrictions and the egress container's list (isolation)."""
     name = "devcontainer"
 
-    def __init__(self, start=False, harness=None, reference=None):
-        self.start, self.harness, self.reference = start, harness, reference
+    def __init__(self, **options):
+        super(Devcontainer, self).__init__(**options)
         self.private = self.config = None
 
     def starts_sandbox(self):
         return self.start and isolation()[0] == "none"
 
+    def start_problem(self, workspace):
+        return start_problem(workspace, self.reference)
+
+    def start_plan(self):
+        return "would bring up .devcontainer/harness-agent/ with the devcontainer CLI and run each session in it"
+
+    def session_class(self):
+        return isolation()
+
     def create(self, workspace, env=None):
         if not self.starts_sandbox():
             return Sandbox(workspace)
-        problem = start_problem(workspace, self.reference)
+        problem = self.start_problem(workspace)
         if problem:
             raise SandboxError(problem)
         # With nothing running that can write the workspace, nothing an agent left behind can change the definition
@@ -186,27 +232,9 @@ class Devcontainer(SandboxBackend):
 
     def exec(self, sandbox, command, stdin=None, log=None, timeout=None, env=None):
         if sandbox.container is None:
-            try:
-                return subprocess.run(command, shell=True, cwd=str(sandbox.workspace), input=stdin, stdout=log,
-                                      stderr=subprocess.STDOUT, text=True, timeout=timeout,
-                                      env=dict(os.environ, **(env or {}))).returncode
-            except subprocess.TimeoutExpired:
-                return None
-        # Stopping `devcontainer exec` on the host would leave the session running inside, so the timeout is enforced
-        # there; the host's own limit is only a backstop.
-        bounded = ["timeout", "-k", "10", str(timeout), "/bin/sh", "-c", command] if timeout else \
-            ["/bin/sh", "-c", command]
-        started = time.time()
-        try:
-            code = subprocess.run(self.in_workspace(sandbox, bounded, env), input=stdin, stdout=log,
-                                  stderr=subprocess.STDOUT, text=True, cwd=str(self.private),
-                                  env=self.cli_env(sandbox.workspace),
-                                  timeout=timeout + EXEC_GRACE_SECONDS if timeout else None).returncode
-        except subprocess.TimeoutExpired:
-            return None
-        if timeout and code in (124, 137) and time.time() - started >= timeout:
-            return None
-        return code
+            return host_exec(sandbox, command, stdin, log, timeout, env)
+        return bounded_exec(self.in_workspace(sandbox, bounded(command, timeout), env), timeout, input=stdin,
+                            stdout=log, cwd=str(self.private), env=self.cli_env(sandbox.workspace))
 
     def cli(self, workspace, command):
         return ["devcontainer", command, "--workspace-folder", str(workspace),
@@ -302,7 +330,200 @@ class Devcontainer(SandboxBackend):
                 "isolation_reason": reason, "egress_denials": egress_denials(DENIALS_PATH)}
 
 
-BACKENDS = {Devcontainer.name: Devcontainer}
+class External(SandboxBackend):
+    """Sandboxes a program outside the harness brings up: the sandbox wrapper (HARNESS_SANDBOX_CMD), an absolute path
+    run with a verb and its arguments, never through a shell. With start (HARNESS_SANDBOX_START=on, required on the
+    host) a runner brings one up per session: ps <repo> lists the sandboxes up, up <repo> <workspace> brings one up and
+    prints its report, exec <repo> <handle> -- <command...> runs a command in it as the agent, logs <repo> <handle>
+    prints its logs, and down <repo> <handle> removes it. The harness trusts the report without checking it, and
+    passes it into the sandbox as HARNESS_SANDBOX_EVIDENCE, where the evidence and the gates read it. No credential or
+    setting value goes on the wrapper's argv: exec gets them in its environment, with HARNESS_SANDBOX_ENV naming the
+    variables it forwards into the sandbox."""
+    name = "external"
+
+    def __init__(self, **options):
+        super(External, self).__init__(**options)
+        self.report = None
+
+    def starts_sandbox(self):
+        return self.start and not os.environ.get(EVIDENCE_VARIABLE)
+
+    def start_problem(self, workspace):
+        if os.environ.get(EVIDENCE_VARIABLE):
+            return None
+        if not self.start:
+            return ("HARNESS_SANDBOX_BACKEND is external, which runs sessions only in the sandboxes HARNESS_SANDBOX_CMD "
+                    "brings up, but HARNESS_SANDBOX_START is off: set it to on")
+        command = self.command or ""
+        if not command:
+            return ("HARNESS_SANDBOX_BACKEND is external, but HARNESS_SANDBOX_CMD is empty: set it to the absolute path "
+                    "of the sandbox wrapper")
+        if not os.path.isabs(command):
+            return "HARNESS_SANDBOX_CMD is %s, which isn't an absolute path: name the sandbox wrapper by its absolute " \
+                "path" % command
+        roots = {os.path.abspath(str(workspace)), os.path.realpath(str(workspace))}
+        paths = {os.path.normpath(command), os.path.realpath(command)}
+        if any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for path in paths for root in roots):
+            return ("HARNESS_SANDBOX_CMD is %s, which is or leads into the workspace: agents can write the workspace, "
+                    "so the sandbox wrapper belongs outside it, owned by root" % command)
+        if not (os.path.isfile(command) and os.access(command, os.X_OK)):
+            return "HARNESS_SANDBOX_CMD is %s, which isn't an executable file: install the sandbox wrapper there, or " \
+                "set HARNESS_SANDBOX_CMD to where it is" % command
+        if not REPOSITORY.fullmatch(self.project or ""):
+            return ("the sandbox wrapper names the project %s, which isn't 1 to 128 letters, digits, dots, underscores "
+                    "and hyphens, starting with a letter or digit: it comes from HARNESS_PROJECT_NAME, else the "
+                    "workspace folder's name, so set HARNESS_PROJECT_NAME" % printable(self.project or "(empty)", 64))
+        return None
+
+    def start_plan(self):
+        return "would bring up each session's sandbox with the sandbox wrapper %s and run each session in it" \
+            % self.command
+
+    def session_class(self):
+        text = os.environ.get(EVIDENCE_VARIABLE)
+        if not text:
+            return "none", "not in a sandbox the sandbox wrapper brought up (%s is unset)" % EVIDENCE_VARIABLE
+        report, why = wrapper_report(text)
+        if why:
+            return "none", "%s can't be read: %s" % (EVIDENCE_VARIABLE, why)
+        return reported_class(report)
+
+    def create(self, workspace, env=None):
+        if not self.starts_sandbox():
+            return Sandbox(workspace)
+        problem = self.start_problem(workspace)
+        if problem:
+            raise SandboxError(problem)
+        real = os.path.realpath(str(workspace))
+        already = self.listed(real)
+        if already:
+            raise SandboxError("a sandbox for this workspace is already up (handle %s), and run brings up its own for "
+                               "each session: bring it down first (%s down %s %s)" % (already[0], self.command,
+                                                                                      self.project, already[0]))
+        try:
+            up = self.call(["up", real], UP_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise SandboxError("the sandbox wrapper's up did not finish in %d seconds" % UP_SECONDS)
+        except OSError as exc:
+            raise SandboxError("the sandbox wrapper can't be run: %s" % exc)
+        report, why = wrapper_report(up.stdout)
+        handle = reported_handle(up.stdout)
+        box = Sandbox(workspace, container=handle)
+        if why or up.returncode != 0:
+            self.teardown(box)
+            raise SandboxError("the sandbox wrapper's up %s%s" % (
+                "exited %d" % up.returncode if up.returncode != 0 else "printed no valid report: %s" % why,
+                ": %s" % up.stderr.strip()[-600:] if up.returncode != 0 and up.stderr.strip() else ""))
+        if report["isolation_class"] == "none":
+            self.teardown(box)
+            raise SandboxError("the sandbox wrapper reports that its sandbox doesn't isolate the sessions "
+                               "(isolation_class none)")
+        self.report, box.isolation = report, reported_class(report)
+        try:
+            checked = self.inside(box, "%s doctor" % self.harness, env)
+            agent = self.inside(box, 'printf %s "$HARNESS_AGENT_CMD"', env) if checked.returncode == 0 else None
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            self.teardown(box)
+            raise SandboxError("the sandbox wrapper's exec failed: %s" % exc)
+        if checked.returncode != 0:
+            self.teardown(box)
+            raise SandboxError("the harness inside the sandbox refuses it:\n%s" % checked.stdout.strip()[-1500:])
+        box.agent_command = agent.stdout.strip()
+        if not box.agent_command:
+            self.teardown(box)
+            raise SandboxError("the sandbox sets no HARNESS_AGENT_CMD (the sandbox wrapper's agent container)")
+        return box
+
+    def exec(self, sandbox, command, stdin=None, log=None, timeout=None, env=None):
+        if sandbox.container is None:
+            return host_exec(sandbox, command, stdin, log, timeout, env)
+        code = bounded_exec(self.argv(["exec", sandbox.container, "--"] + bounded(command, timeout)), timeout,
+                            input=stdin, stdout=log, cwd="/", env=self.wrapper_env(env or {}))
+        if getattr(log, "name", None):
+            try:
+                with Path(log.name).with_suffix(".sandbox.log").open("w", encoding="utf-8") as logs:
+                    subprocess.run(self.argv(["logs", sandbox.container]), stdout=logs, stderr=subprocess.STDOUT,
+                                   text=True, cwd="/", env=self.wrapper_env(), timeout=WRAPPER_SECONDS)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        return code
+
+    def teardown(self, sandbox):
+        """Has the sandbox wrapper bring the session's sandbox down. A failure is ignored: the next run's ps refuses
+        while it is still up."""
+        if sandbox.container is None:
+            return
+        try:
+            self.call(["down", sandbox.container], WRAPPER_SECONDS)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        self.report = None
+
+    def egress_policy(self):
+        return None
+
+    def identity(self):
+        isolation_class, reason = self.session_class()
+        if isolation_class == "none":
+            return dict(NOT_ISOLATED, backend=self.name, isolation_reason=reason)
+        report, _ = wrapper_report(os.environ[EVIDENCE_VARIABLE])
+        return {"backend": self.name, "isolation_class": isolation_class,
+                "base_image_digest": report["base_image_digest"], "allowlist_hash": report["allowlist_hash"],
+                "region": "local", "control_plane": "external",
+                "credential_mode": "env" if any(os.environ.get(v) for v in WRAPPER_CREDENTIALS) else "login",
+                "isolation_reason": reason, "egress_denials": egress_denials(DENIALS_PATH),
+                "wrapper": {key: report[key] for key in ("backend", "backend_version", "handle")}}
+
+    def argv(self, words):
+        return [self.command, words[0], self.project] + list(words[1:])
+
+    def wrapper_env(self, session=None):
+        """The sandbox wrapper's environment: this one without the credentials. With session (the settings a session
+        gets), an exec's: they, the backend, the report as HARNESS_SANDBOX_EVIDENCE and the credentials set here, with
+        HARNESS_SANDBOX_ENV naming exactly these, which the wrapper forwards into the sandbox."""
+        env = {key: value for key, value in os.environ.items()
+               if key not in WRAPPER_CREDENTIALS and key != EVIDENCE_VARIABLE}
+        if session is None:
+            return env
+        forwarded = dict(session, HARNESS_SANDBOX_BACKEND=self.name)
+        forwarded[EVIDENCE_VARIABLE] = json.dumps(self.report, sort_keys=True)
+        forwarded.update((key, os.environ[key]) for key in WRAPPER_CREDENTIALS if os.environ.get(key))
+        env.update(forwarded)
+        env[FORWARDED_VARIABLE] = " ".join(sorted(forwarded))
+        return env
+
+    def call(self, words, timeout):
+        return subprocess.run(self.argv(words), capture_output=True, text=True, timeout=timeout, cwd="/",
+                              env=self.wrapper_env())
+
+    def inside(self, sandbox, script, env=None):
+        return subprocess.run(self.argv(["exec", sandbox.container, "--", "/bin/sh", "-c", script]),
+                              capture_output=True, text=True, timeout=600, cwd="/", env=self.wrapper_env(env or {}))
+
+    def listed(self, real):
+        """The handles of the sandboxes up for the workspace whose real path is real, as the wrapper's ps lists them.
+        Raises SandboxError when it can't say."""
+        try:
+            listing = self.call(["ps"], WRAPPER_SECONDS)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise SandboxError("the sandbox wrapper's ps failed: %s" % exc)
+        if listing.returncode != 0:
+            raise SandboxError("the sandbox wrapper's ps failed: %s" % (listing.stderr.strip()[-300:]
+                                                                       or "exit %d" % listing.returncode))
+        found = []
+        for line in listing.stdout.split("\n"):
+            if not line:
+                continue
+            handle, tab, path = line.partition("\t")
+            if not (tab and HANDLE.fullmatch(handle) and os.path.isabs(path)):
+                raise SandboxError("the sandbox wrapper's ps printed a line that isn't a handle, a tab and an absolute "
+                                   "path: %s" % printable(line, 200))
+            if os.path.realpath(path) == real:
+                found.append(handle)
+        return found
+
+
+BACKENDS = {Devcontainer.name: Devcontainer, External.name: External}
 
 
 def isolation():
@@ -348,6 +569,73 @@ def isolation():
     why = re.sub(r"[\x00-\x1f\x7f]", "?", marked[len("custom:"):].strip() if marked.startswith("custom:") else marked)
     return "custom", reason + ", but brought up by harness.py run from a definition the user approved that isn't the " \
         "shipped one: %s" % why[:400]
+
+
+def host_exec(sandbox, command, stdin, log, timeout, env):
+    """A session run where the runner runs: the command in the workspace, through a shell."""
+    try:
+        return subprocess.run(command, shell=True, cwd=str(sandbox.workspace), input=stdin, stdout=log,
+                              stderr=subprocess.STDOUT, text=True, timeout=timeout,
+                              env=dict(os.environ, **(env or {}))).returncode
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def bounded(command, timeout):
+    """The argv that runs command in a sandbox, stopped there once timeout seconds have passed. Stopping the host's
+    process would leave the session running inside, so the timeout is enforced there; the host's own limit is only a
+    backstop."""
+    return ["timeout", "-k", "10", str(timeout), "/bin/sh", "-c", command] if timeout else ["/bin/sh", "-c", command]
+
+
+def bounded_exec(argv, timeout, **options):
+    """The exit code of argv, which runs a bounded command in a sandbox, or None once its timeout stopped it."""
+    started = time.time()
+    try:
+        code = subprocess.run(argv, stderr=subprocess.STDOUT, text=True,
+                              timeout=timeout + EXEC_GRACE_SECONDS if timeout else None, **options).returncode
+    except subprocess.TimeoutExpired:
+        return None
+    if timeout and code in (124, 137) and time.time() - started >= timeout:
+        return None
+    return code
+
+
+def wrapper_report(text):
+    """(the report a sandbox wrapper printed, None): the six REPORT_FIELDS of the JSON object that is all of text, or
+    (None, why it isn't one). Other keys are dropped."""
+    try:
+        value = json.loads(text.strip())
+    except ValueError:
+        return None, "it isn't one JSON object (progress belongs on stderr)"
+    if not isinstance(value, dict):
+        return None, "it isn't a JSON object"
+    for field, pattern in REPORT_FIELDS:
+        if not isinstance(value.get(field), str):
+            return None, "its %s is missing or isn't a string" % field
+        if not pattern.fullmatch(value[field]):
+            return None, "its %s, %s, isn't valid" % (field, printable(value[field], 64))
+    return {field: value[field] for field, _ in REPORT_FIELDS}, None
+
+
+def reported_handle(text):
+    """The valid handle of the JSON object that is all of text, or None."""
+    try:
+        value = json.loads(text.strip())
+    except ValueError:
+        return None
+    handle = value.get("handle") if isinstance(value, dict) else None
+    return handle if isinstance(handle, str) and HANDLE.fullmatch(handle) else None
+
+
+def reported_class(report):
+    """(isolation_class, reason) of a sandbox wrapper's report: a class this harness doesn't know counts as custom."""
+    reported = report["isolation_class"]
+    reason = ("the sandbox wrapper (%s %s) reported isolation_class %s, and the harness trusts it without checking"
+              % (report["backend"], report["backend_version"], printable(reported, 64)))
+    if reported in ISOLATION_CLASSES:
+        return reported, reason
+    return "custom", reason + "; this harness doesn't know that class, so it counts as custom"
 
 
 def proc_status():
@@ -845,7 +1133,7 @@ def session_isolation(name):
     the gates compare, without the rest of the evidence."""
     if name not in BACKENDS:
         return {"isolation_class": "unknown", "isolation_reason": "HARNESS_SANDBOX_BACKEND %s is unknown" % name}
-    isolation_class, reason = isolation()
+    isolation_class, reason = backend(name).session_class()
     return {"isolation_class": isolation_class, "isolation_reason": reason}
 
 

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **An external sandbox backend for `run` (ADR-003 amendment, its status left to the user).** For machines where the
+  runner can reach Docker only through a root-owned program.
+  - **Setup.** Set `HARNESS_SANDBOX_BACKEND="external"`, `HARNESS_SANDBOX_START="on"` and the new user-only
+    `HARNESS_SANDBOX_CMD`, the absolute path of a wrapper outside the workspace, run without a shell. `run` then brings
+    each session's sandbox up through that wrapper (`ps`, `up`, `exec`, `logs`, `down`) instead of the devcontainer
+    CLI.
+  - **The report.** `up` prints one JSON object: `isolation_class`, `base_image_digest`, `allowlist_hash`, `backend`,
+    `backend_version` and `handle`. A missing or malformed report, or `none`, stops the run before any session. A
+    class the harness doesn't know is recorded as `custom`, which the default gate refuses for schema work.
+  - **Trust.** The harness trusts the report. Judge passes record it with `backend` `external`, and the receipt says
+    the wrapper reported it.
+  - **Secrets.** Credentials (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, and for Codex `OPENAI_API_KEY`) and
+    settings reach `exec` only in its environment, never on the wrapper's argv. The wrapper may take the credentials'
+    values from its own root-only sources.
+  - **Doctor.** It refuses a wrapper path that is empty, relative, not executable or inside the workspace, and, outside
+    the sandbox, the backend with `HARNESS_SANDBOX_START` off.
+  - **Unchanged.** `devcontainer` stays the default, as it was.
+  - **Tests.** New `tests/test-sandbox-external.py`.
 - **The sandbox's end-to-end test runs on Linux in CI (CI and docs only).** A new `sandbox-e2e` workflow runs
   `tests/test-sandbox-egress.py` with `HARNESS_E2E=1` on Ubuntu, on the runner's Docker and on rootless Docker, nightly,
   by hand and on pull requests that change the sandbox. It needs no secret and is not a required check. Every check

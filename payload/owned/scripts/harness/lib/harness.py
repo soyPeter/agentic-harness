@@ -163,7 +163,7 @@ USER_ONLY_KEYS = ("HARNESS_SPEC_GATE", "HARNESS_SKILL_GATE", "HARNESS_JUDGE_GATE
                   "HARNESS_TESTER", "HARNESS_ACCEPTANCE_PATHS", "HARNESS_ORCA_AGENTS", "HARNESS_ORCA_LAUNCH",
                   "HARNESS_SPEC_MAX_ITEMS", "HARNESS_LIGHT_LANE", "HARNESS_LIGHT_MAX_ITEMS", "HARNESS_LIGHT_MAX_FILES",
                   "HARNESS_REVIEW", "HARNESS_DELIVER", "HARNESS_PROFILE", "HARNESS_REQ_STYLE",
-                  "HARNESS_SANDBOX_BACKEND", "HARNESS_SANDBOX_REQUIRE", "HARNESS_SANDBOX_START",
+                  "HARNESS_SANDBOX_BACKEND", "HARNESS_SANDBOX_REQUIRE", "HARNESS_SANDBOX_START", "HARNESS_SANDBOX_CMD",
                   "HARNESS_ATTEST_SIGNING", "HARNESS_ATTEST_KMS_KEY", "HARNESS_ATTEST_KMS_IDENTITY")
 # Organisation profiles (HARNESS_PROFILE, user-only). "triple": a supervised pilot where only a human merges, so the
 # coordinator's --merge and --trust and the scheduled backlog run are refused. "no-merge": the same refusals for any
@@ -383,6 +383,7 @@ DEFAULTS = {
     "HARNESS_SANDBOX_BACKEND": "devcontainer",
     "HARNESS_SANDBOX_REQUIRE": "auto",
     "HARNESS_SANDBOX_START": "off",
+    "HARNESS_SANDBOX_CMD": "",
     "HARNESS_CI_JUDGE_CMD": "claude -p --agent judge --dangerously-skip-permissions --output-format json",
     "HARNESS_SKILL_MAX_AGE": "180",
     "HARNESS_HOOK_SLOW": "5",
@@ -6352,8 +6353,8 @@ def health():
         issues.append(("error", unplugged))
     if values["HARNESS_SANDBOX_START"] not in ("on", "off"):
         issues.append(("error", "HARNESS_SANDBOX_START must be on or off"))
-    elif values["HARNESS_SANDBOX_START"] == "on":
-        unstartable = sandbox.start_problem(ROOT, sandbox_reference())
+    elif not unusable and (values["HARNESS_SANDBOX_START"] == "on" or values["HARNESS_SANDBOX_BACKEND"] == "external"):
+        unstartable = run_backend(values).start_problem(ROOT)
         if unstartable:
             issues.append(("error", unstartable))
     stale = stale_sandbox_config()
@@ -10511,7 +10512,8 @@ def sandbox_reference():
 
 def run_backend(values):
     return sandbox.backend(values["HARNESS_SANDBOX_BACKEND"], start=values["HARNESS_SANDBOX_START"] == "on",
-                           harness=sandbox_harness_cli(launcher=True), reference=sandbox_reference())
+                           harness=sandbox_harness_cli(launcher=True), reference=sandbox_reference(),
+                           command=values["HARNESS_SANDBOX_CMD"], project=values["HARNESS_PROJECT_NAME"] or ROOT.name)
 
 
 def sandbox_approve_command(_argv):
@@ -10550,9 +10552,9 @@ def sandbox_approve_command(_argv):
 
 def session_settings():
     """The harness settings this process's environment sets. Sessions in a sandbox the runner brought up get them too,
-    apart from the agent command, which the sandbox defines."""
+    apart from the agent command, which the sandbox defines, and the sandbox wrapper, a path on this host."""
     return {key: os.environ[key] for key in DEFAULTS
-            if key in os.environ and key not in ("HARNESS_AGENT_CMD", "HARNESS_SANDBOX_START")}
+            if key in os.environ and key not in ("HARNESS_AGENT_CMD", "HARNESS_SANDBOX_START", "HARNESS_SANDBOX_CMD")}
 
 
 def dollars(value):
@@ -10738,8 +10740,7 @@ def run_command(argv):
         return run_worktrees(queue, "--pr" in argv) or (1 if unsandboxed else 0)
     if dry_run:
         if starting:
-            print("run: would bring up .devcontainer/harness-agent/ with the devcontainer CLI and run each session in "
-                  "it")
+            print("run: " + backend.start_plan())
         for task, pending in task_dependencies().items():
             unmet = unmet_dependencies(task)
             if unmet and task_state(task) == "pending" and (not only or only == task):
@@ -12765,6 +12766,12 @@ def sandbox_evidence_lines(evidence):
         return ["not recorded: the judge pass predates sandbox evidence (ADR-003); judge the task again to record it"]
     evidence = sandbox.normalized(evidence)
     lines = ["%s: %s" % (field, evidence.get(field, "unknown")) for field in sandbox.EVIDENCE_FIELDS]
+    external = evidence.get("backend") == "external"
+    wrapper = evidence.get("wrapper")
+    if external and isinstance(wrapper, dict):
+        lines.append("the sandbox wrapper (HARNESS_SANDBOX_CMD) reported this evidence, and the harness trusts it "
+                     "without checking: backend %s %s, handle %s" % tuple(
+                         sandbox.printable(wrapper.get(key), 64) for key in ("backend", "backend_version", "handle")))
     if evidence.get("isolation_class") == "none":
         reason = evidence.get("isolation_reason")
         lines.append("nothing isolated the session from the host" + (": %s" % reason if reason else ""))
@@ -12776,7 +12783,11 @@ def sandbox_evidence_lines(evidence):
     if str(evidence.get("allowlist_hash", "")).startswith("sha256:"):
         lines.append("allowlist_hash covers host names only, not the addresses they resolve to or the GitHub ranges "
                      "init-firewall.sh adds")
-    if evidence.get("isolation_class") != "none":
+    if evidence.get("isolation_class") == "none":
+        return lines
+    if external and evidence.get("egress_denials") is None:
+        lines.append("egress denials: not logged in that sandbox")
+    else:
         lines.extend(egress_denial_lines(evidence.get("egress_denials")))
     return lines
 
