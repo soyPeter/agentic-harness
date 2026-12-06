@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A judge or review pass is no longer recorded over an untracked file.** In the docs pilot an untracked Finder
+  `.DS_Store` was in the code fingerprint the judge and the reviewers recorded, but not in the commit, so the commit
+  was refused after every gate had passed, and only a full re-judge fixed it. The judge's and reviewers' recorders now
+  refuse to record a pass while a file outside `backbone/` is neither tracked nor ignored, and the hook refuses to start
+  the judge or a reviewer then; both name each file. When a pass is stale, `finish` names the untracked files too,
+  since deleting a stray restores a pass recorded without it. Agents stage the task's new files (`git add <path>`)
+  before the judge and delete or ignore anything else; the implementer and tester agents now stage the files they
+  create. Ignored files (`.gitignore`, `.git/info/exclude`, the global excludes file) never counted. Tests: a new
+  `UntrackedFiles` class in `tests/test-code-fingerprint.py`; the fixtures that record a judge or review pass now stage
+  the files they judge first.
 - **An external sandbox backend for `run` (ADR-003 amendment, accepted 2026-12-06).** For machines where the
   runner can reach Docker only through a root-owned program.
   - **Setup.** Set `HARNESS_SANDBOX_BACKEND="external"`, `HARNESS_SANDBOX_START="on"` and the new user-only

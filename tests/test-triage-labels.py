@@ -130,6 +130,7 @@ class JudgedTask(unittest.TestCase):
         tasks.write_text(tasks.read_text().replace("- [ ] **Task 7.1", "- [WIP] **Task 7.1"))
         (cls.project / "docs").mkdir(exist_ok=True)
         (cls.project / "docs/search.md").write_text("# Customer search\n\nA query matches any part of a name.\n")
+        cls.command("git", "add", "docs/search.md")
         cls.hook("judge-stop", "judge", JUDGE_PASS)
 
     @classmethod

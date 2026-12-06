@@ -155,6 +155,7 @@ class Project:
         for task in TASKS.values():
             self.mark(task, " ", "WIP")
         self.write("src/app.py", "VALUE = 1\n")
+        self.git("add", "src/app.py")
         for task in TASKS.values():
             code, out = self.hook("judge-stop", {"agent_type": "judge", "last_assistant_message": verdict(
                 {"verdict": "pass", "task": task, "findings": [], "summary": "s",
