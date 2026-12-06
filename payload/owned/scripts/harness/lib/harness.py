@@ -7639,7 +7639,7 @@ def deny(reason, kind="block", causes=None, gate=None):
     VERDICT.append(2)
     capture = capture_call("blocked", specific, causes) if CAPTURING else None
     log_event(kind, reason=redacted_head(specific, 200), detail=redacted_head(reason, 2000),
-              **refused_call_fields(gate), **({"capture": capture} if capture else {}))
+              **refused_call_fields(gate, causes), **({"capture": capture} if capture else {}))
     sys.exit(2)
 
 
@@ -7686,12 +7686,21 @@ def call_fields(data):
     return fields
 
 
-def refused_call_fields(gate):
+def input_only_refusal(causes):
+    """Whether a refusal followed from the call's input alone, as a captured call's replay state judges it: one of
+    causes depends on no state, or, without causes, no check read any (REPLAY_STATE)."""
+    if causes:
+        return any(why is None for _, why in causes)
+    return not REPLAY_STATE
+
+
+def refused_call_fields(gate, causes):
     """The fields a refusal's block event gets for the tool call it refused (none outside a tool call's hook): the
-    call's, the gate that refused it and, for Bash, the command's normal form."""
+    call's, whether the refusal followed from its input alone, the gate that refused it and, for Bash, the command's
+    normal form."""
     if not HOOK_CALL:
         return {}
-    fields = call_fields(HOOK_CALL)
+    fields = dict(call_fields(HOOK_CALL), input_only=input_only_refusal(causes))
     if gate:
         fields["gate"] = gate
     if fields["tool"] == "Bash":
@@ -7712,7 +7721,7 @@ def normal_word(word, roots):
         if word == root:
             return "."
         if word.startswith(root + "/"):
-            word = word[len(root) + 1:]
+            word = word[len(root) + 1:] or "."
             break
     while word.startswith("./"):
         word = word[2:] or "."
@@ -7720,8 +7729,9 @@ def normal_word(word, roots):
 
 
 def ignored_part(words):
-    """Whether the rephrase rule leaves a part of a command out: an empty one, cd, true, : and printing $?."""
-    return not words or words[0] in ("cd", "true", ":") or (
+    """Whether the rephrase rule leaves a part of a command out (its words written by normal_word, so . is the
+    repository root): an empty one, a cd to the root, true, : and printing $?."""
+    return not words or words == ["cd", "."] or words[0] in ("true", ":") or (
         words[0] in ("echo", "printf") and any("$?" in word for word in words[1:]))
 
 
@@ -7736,7 +7746,7 @@ def normal_parts(command, cwd=None):
             words = [normal_word(word, roots) for word in lexed(segment)]
         except ValueError:
             return None
-        while words[:2] == ["git", "-C"] and len(words) > 2:
+        while words[:3] == ["git", "-C", "."]:
             words = ["git"] + words[3:]
         if not ignored_part(words):
             parts.append(words)
@@ -7961,17 +7971,18 @@ def hook_denial_sweep(data):
 
 
 def refused_form_of(event, call):
-    """Whether a logged event is a security gate's refusal of another form of call (session, agent_id, normal,
-    command) by the same agent."""
+    """Whether a logged event is a security gate's refusal, from its input alone, of another form of call (session,
+    agent_id, normal, command) by the same agent."""
     same_agent = event.get("session") == call["session"] and event.get("agent_id") == call["agent_id"]
     same_form = event.get("tool") == "Bash" and event.get("normal") == call["normal"]
-    return same_agent and same_form and event.get("gate") in SECURITY_GATES and event.get("command") != call["command"]
+    from_input = event.get("gate") in SECURITY_GATES and event.get("input_only") is True
+    return same_agent and same_form and from_input and event.get("command") != call["command"]
 
 
 def rephrase_refusal(data):
     """Refuses a Bash call that is another form of a command a security gate refused the same agent earlier in this
-    session. Pre-tool-use can't tell the main session's turns apart, so it looks back over the whole session, within
-    the last REFUSAL_LOOKBACK bytes of the event log."""
+    session, from that command alone. Pre-tool-use can't tell the main session's turns apart, so it looks back over the
+    whole session, within the last REFUSAL_LOOKBACK bytes of the event log."""
     session = data.get("session_id")
     if not session:
         return
@@ -7979,7 +7990,9 @@ def rephrase_refusal(data):
         tail = tail_lines(events_file(), REFUSAL_LOOKBACK)
     except OSError:
         return
-    marks = (('"session": %s' % json.dumps(session)).encode("utf-8"), b'"kind": "block"')
+    # The marks are written as log_event's json.dumps writes the fields, so only the few candidate lines are parsed.
+    marks = [text.encode("utf-8") for text in ('"session": ' + json.dumps(session), '"kind": "block"',
+                                               '"input_only": true')]
     lines = [line for line in tail if all(mark in line for mark in marks)]
     if not lines:
         return
@@ -7988,6 +8001,8 @@ def rephrase_refusal(data):
             "command": call_command("Bash", data.get("tool_input"))}
     if call["normal"] is None:
         return
+    normal_mark = ('"normal": ' + json.dumps(call["normal"])).encode("utf-8")
+    lines = [line for line in lines if normal_mark in line]
     earlier = None
     for line in lines:
         try:

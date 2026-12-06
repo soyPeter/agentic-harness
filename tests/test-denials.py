@@ -7,6 +7,7 @@ is a `rephrase` event, and the harness refuses a rephrase of a command its secur
 written here in the shape Claude Code writes them.
 """
 import json
+import os
 import shlex
 import unittest
 
@@ -25,6 +26,13 @@ OUTCOMES = {
 APPROVAL = "This command requires approval"
 FORCE_PUSH = "git push --force origin main"
 SECRET_RULE = "block | @bash | \\bcat secrets\\.txt\\b | Never print the secrets file.\n"
+# A stand-in for GitHub, as in test-deliverer-gate.py: it answers the deliverer gate's read of a PR's labels from a file.
+FAKE_GH = """#!/bin/sh
+case "$*" in
+  "pr view"*"--json labels"*) cat "$FAKE_GH_LABELS" ;;
+  *) echo "fake gh: no answer for: gh $*" >&2; exit 1 ;;
+esac
+"""
 
 
 class Transcript(object):
@@ -248,6 +256,7 @@ class RephraseRecording(DenialProject):
         for index, (refused, later) in enumerate((
                 ('sh tests/x.sh; echo "exit=$?"', "sh tests/x.sh"),
                 ("git -C %s show HEAD:README.md" % root, "git show HEAD:README.md"),
+                ("git -C %s/ show HEAD:README.md" % root, "git show HEAD:README.md"),
                 ("cd %s && cat README.md" % root, "cat README.md"),
                 ("sh %s/tests/x.sh" % root, "sh tests/x.sh"),
                 ("cat 'README.md'", "cat README.md"))):
@@ -302,6 +311,8 @@ class RephraseRecording(DenialProject):
             "a byte-identical retry": ("cat CLAUDE.md", "cat CLAUDE.md"),
             "another file": ("cat README.md", "cat LICENSE"),
             "another revision": ("git show HEAD:a", "git show HEAD~1:a"),
+            "a cd to another folder": ("cat README.md", "cd /tmp && cat README.md"),
+            "git -C another folder": ("git show HEAD:README.md", "git -C /tmp show HEAD:README.md"),
         }
         for index, (case, (refused, later)) in enumerate(sorted(cases.items())):
             with self.subTest(case=case):
@@ -357,8 +368,10 @@ class RephraseBlocking(DenialProject):
     def test_the_rule_refuses_the_judges_literal_spelling_as_a_shell_gate(self):
         answer = self.call("s-b1", "cat secrets.txt", "judge-1", call_id="toolu_b1")
 
+        event = self.logged("block", "toolu_b1")[0]
+
         self.assertEqual(answer.returncode, 2)
-        self.assertEqual(self.logged("block", "toolu_b1")[0]["gate"], "shell")
+        self.assertEqual((event["gate"], event["input_only"]), ("shell", True))
 
     def test_the_same_agents_other_spelling_is_refused_as_a_rephrase(self):
         self.call("s-b2", "cat secrets.txt", "judge-1", call_id="toolu_b2a")
@@ -422,6 +435,52 @@ class RephraseLookback(DenialProject):
         answer = self.call("s-l1", "cat ./secrets.txt", "judge-1")
 
         self.assertEqual(answer.returncode, 0, answer.stderr)
+
+
+class StateDependentRefusal(unittest.TestCase):
+    """The deliverer's label check reads the PR's labels from GitHub, so its refusal follows from that state as well
+    as from the command."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.p = Project("denials state ")
+        folder = cls.p.base / "bin"
+        folder.mkdir()
+        (folder / "gh").write_text(FAKE_GH)
+        (folder / "gh").chmod(0o755)
+        cls.labels = cls.p.base / "labels.json"
+        cls.env = {"PATH": str(folder) + os.pathsep + os.environ["PATH"], "FAKE_GH_LABELS": str(cls.labels)}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.p.cleanup()
+
+    def pr_has(self, *names):
+        self.labels.write_text(json.dumps({"labels": [{"name": name} for name in names]}))
+
+    def deliverer(self, session, command, call_id):
+        return self.p.hook("pre-tool-use", {"session_id": session, "agent_id": "dlv-1", "agent_type": "deliverer",
+                                            "tool_name": "Bash", "tool_input": {"command": command},
+                                            "tool_use_id": call_id, "cwd": str(self.p.path)}, env=self.env)
+
+    def test_the_label_checks_refusal_is_not_input_only(self):
+        self.pr_has("risk:high")
+
+        answer = self.deliverer("s-d1", "gh pr edit 7 --add-label risk:low", "toolu_d1")
+        event = [e for e in self.p.events("block") if e.get("tool_use_id") == "toolu_d1"][0]
+
+        self.assertEqual(answer.returncode, 2, answer.stderr)
+        self.assertEqual((event["gate"], event["input_only"]), ("role", False))
+
+    def test_another_spelling_is_allowed_once_the_labels_changed(self):
+        self.pr_has("risk:high")
+        self.deliverer("s-d2", "gh pr edit 7 --add-label risk:low", "toolu_d2a")
+        self.pr_has()
+
+        answer = self.deliverer("s-d2", "gh pr edit 7 --add-label 'risk:low'", "toolu_d2b")
+
+        self.assertEqual(answer.returncode, 0, answer.stderr)
+        self.assertEqual([e for e in self.p.events("rephrase") if e.get("tool_use_id") == "toolu_d2b"], [])
 
 
 class BlockedRephraseReport(unittest.TestCase):

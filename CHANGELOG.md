@@ -6,15 +6,17 @@
   agents retried refused or denied commands in another spelling or through the Read tool, and their final messages
   named 10 of 14 permission denials.
   - **Refusals.** A harness refusal's `block` event now names the `role`, `agent_id`, `tool`, `command`,
-    `tool_use_id`, the security `gate` and, for Bash, the command's normal form.
+    `tool_use_id`, whether it followed from the call's input alone (`input_only`), the security `gate` and, for Bash,
+    the command's normal form.
   - **Denials.** The PermissionDenied hook now runs for every tool and logs a `permission-denied` event. Claude Code
     fires it only in auto mode, so a new `denial-sweep` hook (SubagentStop, every subagent) and the Stop hook read the
     transcript and log the denials its permission rules made, once each.
   - **Rephrasings.** The sweep logs a `rephrase` event for a call that, within the next 10 calls of the same step,
-    runs a refused command in another form (equal normal forms: `cd`, `git -C`, the repository root, quotes, `echo $?`
-    taken out) or reads with Read a file a refused read-only command named. After a refusal by the shell checks, the
-    role gate or the external-delivery gate, `pre-tool-use` refuses another form of the command from the same agent in
-    the same session. Other refusals and Claude Code's denials are only recorded.
+    runs a refused command in another form (equal normal forms: `cd <root>`, `git -C <root>`, the repository root,
+    quotes, `echo $?` taken out) or reads with Read a file a refused read-only command named. After a refusal by the
+    shell checks, the role gate or the external-delivery gate that followed from the command alone, `pre-tool-use`
+    refuses another form of the command from the same agent in the same session. Other refusals and Claude Code's
+    denials are only recorded.
   - **Report and receipt.** `report` lists the denials and refusals by task (`denials_by_task` with `--json`), and the
     receipt has a `denials` field and a DENIALS AND REFUSALS section, with paths outside the repository hidden. The
     factory contract declares the new receipt field and event kinds.
