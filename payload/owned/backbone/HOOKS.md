@@ -110,7 +110,7 @@ The user can always act directly. Hooks only see agent edits, so the user can ed
 
 ## Verify (`HARNESS_VERIFY`)
 
-The hooks guard edits made through the tools. `harness.py verify` checks the **resulting state**, so it also catches changes made any other way. It runs in the pre-commit hook on the staged change, in the pre-push hook on the commits being pushed, and in CI on a range of commits:
+The hooks guard edits made through the tools. `harness.py verify` checks the **resulting state**, so it also catches changes made any other way. It runs in the pre-commit hook on the staged change, in a full install's pre-push hook on the commits being pushed (a thin install has only the pre-commit shim, so CI checks its pushes), and in CI on a range of commits:
 
 - Every task that became `[WIP]` or `[x]` passes the start gate: valid spec, current grill pass, user approval. A task that goes from `[WIP]` to `[x]` passes it again, so a spec changed during the build needs its approval back.
 - Every task that became `[x]` has a judge pass on its current spec (and every lens, and the tester's record when `HARNESS_TESTER` is on, too).
@@ -391,7 +391,7 @@ Regenerate the Codex and OpenCode agents after changing a Claude Code agent: `to
 
 Its Stop hook (`review-stop`; Codex and OpenCode through `subagent-stop`) records the lens's verdict in `backbone/.verdicts/<id>.review.json`, with the code fingerprint and the spec fingerprint. A `must-fix` finding records a fail whatever verdict the reviewer claimed. A fail sends the task to the implementer with the findings (`fix`); the changed code goes back to the judge, then to the lenses again. A lens that passed on the current code and spec is not run again.
 
-The judge gate, and so `finish`, pre-commit, pre-push and CI `verify`, refuses a finished task without a pass from every lens on its committed code. After `HARNESS_JUDGE_MAX_ROUNDS` consecutive fails of a lens, it says to stop and take the findings to the user.
+The judge gate, and so `finish`, pre-commit, pre-push (in a full install) and CI `verify`, refuses a finished task without a pass from every lens on its committed code. After `HARNESS_JUDGE_MAX_ROUNDS` consecutive fails of a lens, it says to stop and take the findings to the user.
 
 ## Deliverer (`HARNESS_DELIVER`)
 
@@ -419,7 +419,7 @@ Its Stop hook (`deliver-stop`; Codex and OpenCode through `subagent-stop`) check
 - `harness.py delivery-record <id> <report.json>` records the outcome as the `deliver` event `next` reads (`via: external`). The report has the deliverer's fields, `delivery` (`delivered`, `hold` or `ci-failed`), `branch`, `base`, `head`, `pr`, `checks` and `findings`, and `verify`: the `range`, `head` and `exit` status of the trusted clone's `verify --range`. It is refused, and nothing recorded, unless `head` and `verify`'s head are the task's `HEAD` and the verified range ends there; `delivered` needs `verify` to have passed (exit 0), a clean tree and `checks` `passed` or `none`; `hold` and `ci-failed` need findings, each with an `owner` (a failed verify is a `hold`). Agents can't run it.
 - **Signed records** (`HARNESS_DELIVERY_KEY`, a secret in the environment only, never in `harness.conf`). The lane's agents can run code, and a script they write and run can append to the event log, which the shell checks can't see. So the factory sets the key when it runs `delivery-record` and `next`, and only there: `delivery-record` signs the record (HMAC-SHA256 of the task, outcome, head, pull request, checks, findings and verify result), and `next` with the key counts only signed records, and only those for the task it is asked about, so a forged line can't make a task `done` or `delivery-failed`. `run` and `orca` refuse to start while the key is in their environment: a process can read its parent's environment (`ps eww`, `/proc/<pid>/environ`), so a session they started could read it. Without the key, `next` trusts every `deliver` event, as it does the deliverer's own report.
 
-The **pre-push hook** runs `verify` on the commits being pushed, so no push, by the deliverer or anyone else, carries a finished task without its judge and review passes. In `harness.py orca --merge`, tasks are merged into the base locally; the base branch is delivered from its own checkout.
+In a full install, the **pre-push hook** runs `verify` on the commits being pushed, so no push, by the deliverer or anyone else, carries a finished task without its judge and review passes. A thin install has no pre-push hook (only the pre-commit shim, ADR-001 of the agentic-harness repository), so nothing on the machine checks a push; CI's `harness-verify` checks the pull request with the base branch's engine and stops the merge once the branch is protected. In `harness.py orca --merge`, tasks are merged into the base locally; the base branch is delivered from its own checkout.
 
 ## Coordinator API
 
@@ -632,10 +632,12 @@ Agents can't run `ci-judge` or `ci-protect`.
 |---|---|---|
 | pre-commit | Checks added lines of staged files against block and warn rules, runs **verify** on the staged change, then runs `HARNESS_BUILD_CMD` if it is set | Yes, on a block rule, a verify problem or a failed build |
 | commit-msg | Conventional Commits, types from `HARNESS_COMMIT_TYPES`, subject within `HARNESS_SUBJECT_MAX`. Merge, Revert, `fixup!`, `squash!` and `amend!` are exempt. Warns (does not block) when the scope matches no staged path, unless it is a cross-cutting scope (`HARNESS_CROSS_SCOPES`) | Yes, on format |
+| pre-push (full installs only) | Runs **verify** on the commits being pushed, reviews included: the same check CI runs on the pull request | Yes, on a verify problem |
 
-A fresh clone needs `git config core.hooksPath scripts/harness/git-hooks` once. `doctor.sh` and the session-start note report when it is missing.
+A fresh clone needs the setting once in either mode, since git doesn't clone config: `git config core.hooksPath scripts/harness/git-hooks` for a full install, `git config core.hooksPath .githooks` for a thin one. A thin install sets `core.hooksPath = .githooks` (`init --thin` and `update.sh --to-thin` set it, `pin` refreshes the shim), which holds only the pre-commit shim: it runs the pinned engine's pre-commit check above.
+Commit-msg and the pre-push check run in full installs only, while CI's `verify --range` applies to both. `doctor` and the session-start note report when the setting is missing.
 
-**Another hook manager** (Husky, lefthook) may keep `core.hooksPath`. Then each of its `pre-commit`, `commit-msg` and `pre-push` hooks must call the harness's: `scripts/harness/git-hooks/pre-commit`, `scripts/harness/git-hooks/commit-msg "$1"` and `scripts/harness/git-hooks/pre-push "$@"`. With Husky (`core.hooksPath = .husky/_`), put the calls in `.husky/<hook>`. Doctor treats the hooks as active only when all three hand on, and names the ones that don't.
+In a full install, **another hook manager** (Husky, lefthook) may keep `core.hooksPath`. Then each of its `pre-commit`, `commit-msg` and `pre-push` hooks must call the harness's: `scripts/harness/git-hooks/pre-commit`, `scripts/harness/git-hooks/commit-msg "$1"` and `scripts/harness/git-hooks/pre-push "$@"`. With Husky (`core.hooksPath = .husky/_`), put the calls in `.husky/<hook>`. Doctor treats the hooks as active only when all three hand on, and names the ones that don't.
 
 ## Hook time budget
 

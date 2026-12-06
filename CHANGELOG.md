@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Docs: a thin install has no pre-push hook.** `backbone/HOOKS.md`, `AGENTS.md` and the deliverer said every push
+  runs `verify` locally; in thin mode only the pre-commit shim is installed (ADR-001, `docs/install.md`), so CI's
+  `harness-verify` is the push check. They now say the pre-push hook is a full install's. Found in the supervised docs
+  pilot. No behaviour changed. `tests/test-thin-install.py` checks that `init --thin` and `pin` install only the
+  pre-commit hook, and that every line of these docs that mentions a pre-push check names a full install.
 - **An external sandbox backend for `run` (ADR-003 amendment, accepted 2026-12-06).** For machines where the
   runner can reach Docker only through a root-owned program.
   - **Setup.** Set `HARNESS_SANDBOX_BACKEND="external"`, `HARNESS_SANDBOX_START="on"` and the new user-only
