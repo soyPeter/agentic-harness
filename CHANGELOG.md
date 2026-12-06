@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **An external sandbox backend for `run` (ADR-003 amendment, its status left to the user).** For machines where the
+- **An external sandbox backend for `run` (ADR-003 amendment, accepted 2026-12-06).** For machines where the
   runner can reach Docker only through a root-owned program.
   - **Setup.** Set `HARNESS_SANDBOX_BACKEND="external"`, `HARNESS_SANDBOX_START="on"` and the new user-only
     `HARNESS_SANDBOX_CMD`, the absolute path of a wrapper outside the workspace, run without a shell. `run` then brings

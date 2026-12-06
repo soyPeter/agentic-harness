@@ -422,7 +422,7 @@ each one is when it was built.
 
 ## Amendment (2026-12-05): an external sandbox command backend
 
-Status of this amendment: proposed; the user decides. The ADR's own Status above is unchanged.
+Status of this amendment: Accepted (2026-12-05, accepted 2026-12-06 by the user). The ADR's own Status above is unchanged.
 
 **Context.** The agents VM is one GCP VM with rootful Docker, and it puts no user in the `docker` group. So the runner
 can't call `docker` or the devcontainer CLI, which talk to the Docker socket directly. It reaches Docker only through a
