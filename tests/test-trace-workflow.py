@@ -147,6 +147,7 @@ class Steps(unittest.TestCase):
         cls.hook("grill-stop", "griller", {"verdict": "pass", "task": "1.1", "questions": [], "summary": "s"})
         spec = cls.project / "backbone/specs/1.1.md"
         spec.write_text(spec.read_text() + "Approved-by: Ana (2026-11-01)\n")
+        run(cls.project, "git", "add", "src/search.py", "tests/test_search.py")
         cls.hook("judge-stop", "judge", {
             "verdict": "pass", "task": "1.1", "summary": "s", "findings": [],
             "criteria": [{"id": "AC-1.1-1", "met": True, "evidence": "src/search.py:2", "tests": ["test_ac"]}],

@@ -284,6 +284,7 @@ class Allowlist(Sandbox):
             "def search(names, q):  # AC-7.1-1\n    return [n for n in names if q.lower() in n.lower()]\n")
         (self.project / "tests").mkdir(exist_ok=True)
         (self.project / "tests/test_search.py").write_text("def test_contains():  # AC-7.1-1\n    assert True\n")
+        self.host("git", "add", "src/search.py", "tests/test_search.py")
         pinned = re.search(r"(?m)^ARG HARNESS_SANDBOX_IMAGE=\S+@(sha256:[0-9a-f]{64})$",
                            (self.project / ".devcontainer/harness-agent/Dockerfile").read_text())
 
@@ -359,6 +360,7 @@ class Restrictions(unittest.TestCase):
         (cls.project / "tests").mkdir(exist_ok=True)
         (cls.project / "tests/test_search.py").write_text(
             "def test_contains():  # AC-7.1-1 AC-7.2-1\n    assert True\n")
+        cls.host("git", "add", "src/search.py", "tests/test_search.py")
         cls.image = "harness-restrictions-test:%d" % os.getpid()
         cls.addClassCleanup(docker, "rmi", "-f", cls.image)
         cls.host("docker", "build", "-q", "-t", cls.image, str(cls.project / ".devcontainer/harness-agent"),
@@ -562,6 +564,7 @@ class ThinSandbox(Sandbox):
             "def search(names, q):  # AC-7.1-1\n    return [n for n in names if q.lower() in n.lower()]\n")
         (self.project / "tests").mkdir(exist_ok=True)
         (self.project / "tests/test_search.py").write_text("def test_contains():  # AC-7.1-1\n    assert True\n")
+        self.host("git", "add", "src/search.py", "tests/test_search.py")
 
         judged = self.inside("CLAUDE_PROJECT_DIR=/workspace HARNESS_TEST_CMD=true python3 -B %s hook judge-stop"
                              % self.LAUNCHER, input=stop_input("judge", JUDGE_PASS))

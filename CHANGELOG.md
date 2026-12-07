@@ -25,6 +25,36 @@
   - **Limits.** Codex and OpenCode don't report their own permission denials; their harness refusals are recorded. A
     session that ends without a Stop hook isn't swept.
   - **Tests.** New `tests/test-denials.py`.
+- **Delivery waits for the checks a pull request's workflows register.** In a pilot run the deliverer ran
+  `gh pr checks` 2 seconds after `gh pr create`, got "no checks reported", and reported `delivered` with
+  `checks: "none"`. The `verify` check appeared 20 seconds later; a red one would have gone unnoticed.
+  - **The rule.** A workflow runs on every pull request when it is a `*.yml` or `*.yaml` file directly in
+    `.github/workflows/` at `HEAD` whose `on:` names `pull_request` or `pull_request_target` without a branch or path
+    filter (and, with `types`, at least one of `opened`, `synchronize`, `reopened`), or `push` without a branch, tag or
+    path filter. The installed `harness-verify.yml` counts.
+  - **deliver-stop and delivery-record.** Both refuse `delivered` with `checks: "none"` while such a workflow exists,
+    and name it.
+  - **next.** A refused `delivered` report the deliverer kept on its second stop no longer makes the task `done`:
+    `next` returns `deliver` to the deliverer again, with the refusal in `needed`.
+  - **The deliverer.** After "no checks reported" it lists the pushed commit's workflows and, if one runs on pull
+    requests, waits (`sleep 15`, then `gh pr checks --watch --fail-fast` again) up to 3 minutes. No check after that is
+    `ci-failed` with `checks: "pending"` and a finding for the user.
+  - **Tests.** New `tests/test-delivery-checks.py`.
+- **Docs: a thin install has no pre-push hook.** `backbone/HOOKS.md`, `AGENTS.md` and the deliverer said every push
+  runs `verify` locally; in thin mode only the pre-commit shim is installed (ADR-001, `docs/install.md`), so CI's
+  `harness-verify` is the push check. They now say the pre-push hook is a full install's. Found in the supervised docs
+  pilot. No behaviour changed. `tests/test-thin-install.py` checks that `init --thin` and `pin` install only the
+  pre-commit hook, and that every line of these docs that mentions a pre-push check names a full install.
+- **A judge or review pass is no longer recorded over an untracked file.** In the docs pilot an untracked Finder
+  `.DS_Store` was in the code fingerprint the judge and the reviewers recorded, but not in the commit, so the commit
+  was refused after every gate had passed, and only a full re-judge fixed it. The judge's and reviewers' recorders now
+  refuse to record a pass while a file outside `backbone/` is neither tracked nor ignored, and the hook refuses to start
+  the judge or a reviewer then; both name each file. When a pass is stale, `finish` names the untracked files too,
+  since deleting a stray restores a pass recorded without it. Agents stage the task's new files (`git add <path>`)
+  before the judge and delete or ignore anything else; the implementer and tester agents now stage the files they
+  create. Ignored files (`.gitignore`, `.git/info/exclude`, the global excludes file) never counted. Tests: a new
+  `UntrackedFiles` class in `tests/test-code-fingerprint.py`; the fixtures that record a judge or review pass now stage
+  the files they judge first.
 - **An external sandbox backend for `run` (ADR-003 amendment, accepted 2026-12-06).** For machines where the
   runner can reach Docker only through a root-owned program.
   - **Setup.** Set `HARNESS_SANDBOX_BACKEND="external"`, `HARNESS_SANDBOX_START="on"` and the new user-only

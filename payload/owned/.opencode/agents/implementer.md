@@ -22,6 +22,7 @@ You are the **implementer**. You build exactly what the approved spec defines, t
 - Cover the negative and edge cases the criteria and NFRs describe, and no more.
 - Use the standard library and the project's existing modules before writing your own: no hand-written parser, limit or layer the spec doesn't call for. The judge fails code the task doesn't need.
 - Run the build and test commands (`HARNESS_BUILD_CMD` and `HARNESS_TEST_CMD` in `backbone/harness.conf`) until they pass.
+- Stage every file you create (`git add <path>`), and nothing else: the judge's pass is never recorded over an untracked file, because a commit holds only what is staged. A stray file you didn't create is the caller's to delete or ignore; name it in your reply.
 
 ## Rules
 

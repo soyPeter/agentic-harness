@@ -106,6 +106,7 @@ task-budget|the per-task spend cap: the ledger across resumes, the proxy's refus
 intake|intake: provenance, dedupe, the trusted-sender verdict, request text as data (ADR-008; properties need hypothesis)
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
 denials|refusals, permission denials and rephrasings: event log, transcript sweep, rephrase refusal, report, receipt
+delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
 agent-hooks|agents' own hooks record verdicts and keep write scopes
 agent-config|the agent CLIs' own configuration: agents can't change it, a setting that turns the harness off is an error, hooks run python3 -I
 admission|third-party bundles: admission records, revocation, skills that run as they load (ADR-006; properties need hypothesis)
@@ -453,6 +454,9 @@ section "pipeline: judge"
 mkdir -p "$F/src/api" "$F/tests"
 printf 'def search(q):  # implements AC-2.1-2 validation\n    return []\n' > "$CODE"
 printf 'def test_ac_2_1_1():  # AC-2.1-1\n    assert True\n' > "$F/tests/test_search.py"
+# Nothing in the flow project is committed yet (verify below commits it all), and a judge pass is never recorded over
+# an untracked file.
+git -C "$F" add -A
 FINISH="$(edit_json "$FT" "- [WIP] **Task 2.1" "- [x] **Task 2.1")"
 out=$(hook "$F" pre-tool-use "$FINISH" 2>&1)
 contains "judge gate: needs a verdict" "has no judge verdict" "$out"
@@ -1399,6 +1403,7 @@ contains "next: the tester's new acceptance files don't count as the implementer
 echo "# local" >> "$T2/.claude/agents/judge.md"
 contains "next: a harness update in the worktree doesn't count as the implementer's work" '"step": "implement"' "$(cd "$T2" && python3 "$T2/scripts/harness/lib/harness.py" next 7.1 --json)"
 printf 'def a():  # AC-8.1-1 AC-8.1-2\n    return 1\n' > "$A/src/feature.py"
+git -C "$A" add -- src/feature.py tests/acceptance/test_8_1.py
 hook "$A" judge-stop "$(judge_report 8.1 pass)" >/dev/null 2>&1
 contains "fixture: the judge passed 8.1" '"verdict": "pass"' "$(cat "$A/backbone/.verdicts/8.1.judge.json")"
 cp "$A/tests/acceptance/test_8_1.py" "$WORK/acceptance-backup.py"
@@ -1653,6 +1658,7 @@ grill_pass 8.20 >/dev/null; $AH approve 8.20 >/dev/null
 HARNESS_ALLOW_PARALLEL_WIP=1 $AH start 8.20 >/dev/null
 printf 'def r():  # AC-8.20-1 AC-8.20-2\n    return 1\n' > "$A/src/r20.py"
 printf 'def test_r():  # AC-8.20-1 AC-8.20-2\n    assert True\n' > "$A/tests/test_r20.py"
+git -C "$A" add -- src/r20.py tests/test_r20.py
 hook "$A" judge-stop "$(judge_report 8.20 pass)" >/dev/null 2>&1
 contains "fixture: the judge passed 8.20" '"verdict": "pass"' "$(cat "$A/backbone/.verdicts/8.20.judge.json")"
 step=$($AH next 8.20 --json)
@@ -1707,6 +1713,7 @@ grill_pass 8.21 >/dev/null; $AH approve 8.21 >/dev/null
 HARNESS_ALLOW_PARALLEL_WIP=1 $AH start 8.21 >/dev/null
 printf 'def r7():  # AC-8.21-1 AC-8.21-2\n    return 1\n' > "$A/src/r21.py"
 printf 'def test_r21():  # AC-8.21-1 AC-8.21-2\n    assert True\n' > "$A/tests/test_r21.py"
+git -C "$A" add -- src/r21.py tests/test_r21.py
 hook "$A" judge-stop "$(judge_report 8.21 pass)" >/dev/null 2>&1
 HARNESS_REVIEW=off $AH finish 8.21 >/dev/null
 git -C "$A" add -A && HARNESS_REVIEW=off git -C "$A" commit -qm "feat: task 8.21" 2>/dev/null
@@ -2046,6 +2053,7 @@ unset FAKE_ORCA_STATE
 section "autonomous mode: judging, risk drift, kill switch"
 printf 'def a():  # AC-3.1-1 AC-3.1-2\n    return 1\n' > "$A/src/a.py"
 printf 'def test_a():  # AC-3.1-1 AC-3.1-2\n    assert True\n' > "$A/tests/test_a.py"
+git -C "$A" add -- src/a.py tests/test_a.py
 hook "$A" judge-stop "$(judge_report 3.1 fail)" >/dev/null
 out=$(hook "$A" judge-stop "$(judge_report 3.1 fail)")
 contains "the judge's last allowed failure escalates automatically" "Escalated after 2 failed rounds" "$out"
@@ -2063,10 +2071,11 @@ hook "$A" judge-stop "$(judge_report 3.4 pass)" >/dev/null
 FIN4="$(edit_json "$AT" "- [WIP] **Task 3.4" "- [x] **Task 3.4")"
 expect 0 "a policy-approved task that stayed low-risk finishes" hook "$A" pre-tool-use "$FIN4"
 mkdir -p "$A/src/auth"; echo "x = 1" > "$A/src/auth/session.py"
+git -C "$A" add -- src/auth/session.py
 hook "$A" judge-stop "$(judge_report 3.4 pass)" >/dev/null
 out=$(hook "$A" pre-tool-use "$FIN4" 2>&1)
 contains "a policy approval does not cover a change that turned high-risk" "touches sensitive paths: src/auth/session.py" "$out"
-rm -rf "$A/src/auth"
+rm -rf "$A/src/auth"; git -C "$A" rm -q --cached -- src/auth/session.py
 out=$(hook "$A" stop '{}')
 contains "autonomous mode makes the agent close out the DoD" '"decision": "block"' "$out"
 mkdir -p "$A/.git/harness" && touch "$A/.git/harness/STOP"
@@ -2696,6 +2705,7 @@ contains "receipt: the refusal exits non-zero" "exit=1" "$out"
 J71='```json
 {"verdict":"pass","task":"7.1","criteria":[{"id":"AC-7.1-1","met":true,"evidence":"src/search.py:2","tests":["test_contains"]},{"id":"AC-7.1-2","met":true,"evidence":"src/search.py:2","tests":["test_short"]}],"findings":[{"severity":"minor","file":"src/search.py","line":2,"issue":"No docstring","fix":"Add one"}],"tests":{"command":"true","result":"passed"},"summary":"s"}
 ```'
+git -C "$C" add -- src/search.py tests/test_search.py
 hook "$C" judge-stop "$(stop_json judge "$J71")" >/dev/null
 out=$($CH receipt 7.1; echo "exit=$?")
 contains "receipt: names the task" "Task 7.1: Customer search" "$out"
@@ -2847,6 +2857,7 @@ for id in 10.1 10.2 10.3; do
   lmark $id WIP
   hook "$L" pre-tool-use "$(bash_json 'git commit -n -m x')" >/dev/null 2>&1
   printf 'def a():  # AC-%s-1\n    return 1\n' "$id" > "$L/src/a.py"; printf 'def test_a():  # AC-%s-1\n    assert True\n' "$id" > "$L/tests/test_a.py"
+  git -C "$L" add -A   # nothing in this project is committed, and a judge pass is never recorded over an untracked file
   case $id in
     10.1) hook "$L" pre-tool-use "$(write_json "$L/src/b.py" "FORBIDDEN_X = 1")" >/dev/null 2>&1
           ljudge $id pass ;;
@@ -2924,17 +2935,19 @@ contains "light lane: agents cannot mark a task (light)" "Only the user marks a 
 expect 0 "light lane: removing the mark is allowed" hook "$G" pre-tool-use "$(edit_json "$GT" "- [ ] **Task 11.4: Small** (spec: backbone/specs/11.4.md) (light)" "- [ ] **Task 11.4: Small** (spec: backbone/specs/11.4.md)")"
 sed -i.bak 's/^- \[ \] \*\*Task 11\.1:/- [WIP] **Task 11.1:/' "$GT" && rm -f "$GT.bak"
 printf 'def f():  # AC-11.1-1\n    return 1\n' > "$G/src/f.py"; printf 'def test_f():  # AC-11.1-1\n    assert True\n' > "$G/tests/test_f.py"
+git -C "$G" add -- src/f.py tests/test_f.py
 hook "$G" judge-stop "$(stop_json judge '```json
 {"verdict":"pass","task":"11.1","criteria":[{"id":"AC-11.1-1","met":true,"evidence":"src/f.py:1","tests":["test_f"]}],"findings":[],"tests":{"command":"true","result":"passed"},"summary":"s"}
 ```')" >/dev/null
 expect 0 "light lane: a light task that stayed small finishes" hook "$G" pre-tool-use "$(edit_json "$GT" "- [WIP] **Task 11.1:" "- [x] **Task 11.1:")"
 for n in 1 2 3; do echo "x = $n" > "$G/src/extra_$n.py"; done
+git -C "$G" add -- src/extra_1.py src/extra_2.py src/extra_3.py
 hook "$G" judge-stop "$(stop_json judge '```json
 {"verdict":"pass","task":"11.1","criteria":[{"id":"AC-11.1-1","met":true,"evidence":"src/f.py:1","tests":["test_f"]}],"findings":[],"tests":{"command":"true","result":"passed"},"summary":"s"}
 ```')" >/dev/null
 out=$(hook "$G" pre-tool-use "$(edit_json "$GT" "- [WIP] **Task 11.1:" "- [x] **Task 11.1:")" 2>&1)
 contains "light lane: a light task whose change outgrew the lane is refused" "outgrew the light lane: it changes 5 files (HARNESS_LIGHT_MAX_FILES 3)" "$out"
-rm -f "$G"/src/extra_*.py
+rm -f "$G"/src/extra_*.py; git -C "$G" rm -q --cached -- src/extra_1.py src/extra_2.py src/extra_3.py
 sed -i.bak 's/^- \[ \] \*\*Task 11\.6: Small\*\* (spec: backbone\/specs\/11\.6\.md)$/& (light)/' "$GT" && rm -f "$GT.bak"
 git -C "$G" add backbone/3-TASKS.md
 out=$($GH verify; echo "exit=$?")
@@ -2963,6 +2976,7 @@ out=$(hook "$G" pre-tool-use "$(edit_json "$GT" "- [WIP] **Task 11.7:" "- [x] **
 contains "light lane: files committed during the task still count" "it changes 4 files" "$out"
 sed -i.bak 's/^- \[ \] \*\*Task 11\.4:/- [WIP] **Task 11.4:/; s/^- \[WIP\] \*\*Task 11\.7:/- [ ] **Task 11.7:/' "$GT" && rm -f "$GT.bak"
 printf 'def test_h():  # AC-11.4-1\n    assert True\n' > "$G/tests/test_h.py"
+git -C "$G" add -- tests/test_h.py
 hook "$G" judge-stop "$(stop_json judge '```json
 {"verdict":"pass","task":"11.4","criteria":[{"id":"AC-11.4-1","met":true,"evidence":"src/g.py:1","tests":["test_g"]}],"findings":[],"tests":{"command":"true","result":"passed"},"summary":"s"}
 ```')" >/dev/null

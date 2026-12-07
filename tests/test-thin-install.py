@@ -120,6 +120,12 @@ class ThinInstall(unittest.TestCase):
         self.assertNotIn("sha", settings["extraKnownMarketplaces"]["agentic-harness"]["source"])
         self.assertTrue(settings["enabledPlugins"]["agentic-harness@agentic-harness"])
 
+    def test_init_and_pin_install_only_the_pre_commit_hook(self):
+        self.run_at(self.project, "python3", "-B", str(ENGINE), "init", "--thin", "--version", "0.30.0")
+        self.assertEqual(sorted(os.listdir(self.project / ".githooks")), ["pre-commit"])
+        self.run_at(self.project, "python3", "-B", str(self.launcher), "pin", "0.30.1")
+        self.assertEqual(sorted(os.listdir(self.project / ".githooks")), ["pre-commit"])
+
     def test_pre_commit_fetches_pinned_engine_on_a_fresh_clone(self):
         self.run_at(self.project, "python3", "-B", str(self.launcher), "init", "--thin")
         shutil.rmtree(self.work / "cache/0.30.0")
@@ -718,6 +724,19 @@ console.log(JSON.stringify(texts));
                 path.write_bytes(shipped)
 
             self.assertIn("definition: custom", approved.stdout, approved.stdout + approved.stderr)
+
+
+class ThinHookDocs(unittest.TestCase):
+    def test_the_docs_promise_a_local_pre_push_check_only_for_full_installs(self):
+        """A thin install ships only the pre-commit shim (ADR-001) and thin agents read these docs,
+        so any pre-push check they mention must be marked as a full install's."""
+        for name in ("payload/owned/AGENTS.md", "payload/owned/backbone/HOOKS.md",
+                     "payload/owned/.claude/agents/deliverer.md", "payload/owned/.codex/agents/deliverer.toml",
+                     "payload/owned/.opencode/agents/deliverer.md"):
+            lines = enumerate((ROOT / name).read_text().splitlines(), 1)
+            for number, line in [(number, line) for number, line in lines if "pre-push" in line.lower()]:
+                with self.subTest(file=name, line=number):
+                    self.assertIn("full install", line.lower(), line)
 
 
 if __name__ == "__main__":

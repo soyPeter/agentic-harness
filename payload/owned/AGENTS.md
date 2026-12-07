@@ -44,7 +44,7 @@ Every task goes through five phases. You, the main session, are the **orchestrat
 | 3. Judge | `judge` | A verdict on requirements, ACs and tests | **Judge gate:** a task can only become `[x]` with a judge **pass** on the current code and spec, every AC traced to a test, and the spec still grilled and approved |
 | | `reviewer` × 3 | One verdict per lens (correctness, structure, lean), run in parallel | The judge gate also needs a pass from every lens on the current code and spec |
 | 4. Record | `scribe` | `6-MEMORY.md` entries; ADRs for emergent decisions | — |
-| 5. Deliver | `deliverer` | The push, the PR and a CI watch; it never edits or merges | **Pre-push:** pushed commits pass verify, reviews included. A task is `done` once its `HEAD` is delivered with CI green |
+| 5. Deliver | `deliverer` | The push, the PR and a CI watch; it never edits or merges | **Pre-push** (full installs; CI in thin mode): pushed commits pass verify, reviews included. A task is `done` once its `HEAD` is delivered with CI green |
 
 **Grilling** means you take the griller's **open** questions verbatim to the user — blockers, and anything it left without a recommendation. A non-blocker the griller gave a recommendation for is marked `apply` (`harness.py questions <id>`): have the analyst or architect apply it without asking the user. Get answers, have the analyst or architect revise, and grill again until it passes. Then ask the user to review the spec and add their approval line. Only the user can approve; agents' edits to `Approved-by:` lines are refused, and an approved spec is frozen.
 
