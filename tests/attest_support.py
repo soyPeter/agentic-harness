@@ -282,6 +282,7 @@ class Project:
         self.set_marker(task, " ", "WIP")
         for name, text in files.items():
             self.write(name, text)
+        self.git("add", "--", *files)
         self.hook("judge-stop", "judge", {
             "verdict": "pass", "task": task, "summary": "s", "findings": [],
             "criteria": [{"id": "AC-%s-1" % task, "met": True, "evidence": "src", "tests": ["test_ac"]}],

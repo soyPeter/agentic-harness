@@ -207,6 +207,7 @@ class Project:
 
     def tester_records(self, task=TASK, **settings):
         self.write("tests/acceptance/test_search_acceptance.py", "# AC-%s-1\ndef test_ac():\n    assert True\n" % task)
+        self.git("add", "tests/acceptance/test_search_acceptance.py")
         return self.hook("tester-stop", {"agent_type": "tester", "last_assistant_message": verdict(
             {"tests": ["tests/acceptance/test_search_acceptance.py"], "task": task, "red": True, "summary": "s"})},
             **settings)
@@ -214,6 +215,7 @@ class Project:
     def build(self, task=TASK):
         for name, text in CODE.items():
             self.write(name, text.format(task=task))
+        self.git("add", *CODE)
 
     def judged_wip(self, task=TASK, adrs="ADR-001"):
         """A task the user approved, the griller passed, that started, was built and the judge passed."""
@@ -517,6 +519,7 @@ class CriterionUnderApproval(unittest.TestCase):
         assert code == 0, out
         self.project.build()
         self.project.write("tests/test_speed.py", "# AC-%s-2\ndef test_ac():\n    assert True\n" % TASK)
+        self.project.git("add", "tests/test_speed.py")
         code, out = self.project.judge_pass(criteria=(1, 2))
         assert "PASS" in out, out
 

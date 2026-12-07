@@ -196,10 +196,12 @@ class Project:
         files = files or {}
         for name, text in files.items():
             self.write(name, text)
+            self.git("add", "--", name)
         self.judge_pass(task)
         code, out = self.harness("receipt", task, "--base", base, "--json")
         for name in files:
             (self.root / name).unlink()
+            self.git("rm", "-q", "--cached", "--", name)
         if code:
             raise AssertionError(out)
         return json.loads(out)["risks"]
@@ -436,6 +438,7 @@ class DiffRisk(unittest.TestCase):
         self.project.set_marker(task, " ", "WIP")
         for name, text in files.items():
             self.project.write(name, text.format(task=task))
+            self.project.git("add", "--", name)
         self.project.judge_pass(task)
         code, out = self.project.harness("receipt", task, "--base", base, "--json", **settings)
         self.assertEqual(code, 0, out)
@@ -501,6 +504,7 @@ class DiffRisk(unittest.TestCase):
         self.assertEqual(self.project.harness("start", "7.1", **auto)[0], 0)
 
         self.project.write("src/app.py", "VALUE = 1\n")
+        self.project.git("add", "src/app.py")
         self.project.judge_pass("7.1")
         code, out = self.project.harness("finish", "7.1", **auto)
         self.assertEqual(code, 1, out)
@@ -509,6 +513,7 @@ class DiffRisk(unittest.TestCase):
 
         (self.project.root / "src/app.py").unlink()
         self.project.write("docs/guide.md", "# Guide\n")
+        self.project.git("add", "docs/guide.md")
         self.project.judge_pass("7.1")
         code, out = self.project.harness("finish", "7.1", **auto)
         self.assertEqual(code, 0, out)
@@ -1261,7 +1266,10 @@ class ChangeProperties(unittest.TestCase):
             base = self.project.commit("chore: before task %s" % task)
 
             os.renames(self.project.root / source, self.project.root / destination)
+            # A judge pass is never recorded over an untracked file, so the new path is staged; the move isn't.
+            self.project.git("add", "--", destination)
             unstaged = self.project.receipt_risks(task, base)
+            self.project.git("rm", "-q", "--cached", "--", destination)
             os.renames(self.project.root / destination, self.project.root / source)
             self.project.move(source, destination)
             staged = self.project.receipt_risks(task, base)

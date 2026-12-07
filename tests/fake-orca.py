@@ -38,6 +38,7 @@ elif args[:2] == ["orchestration", "worker-start"]:
             state["judged"] += 1
             verdict = "fail" if state["judged"] == 1 else "pass"
             crit = [{"id": "AC-%s-%d" % (task, n), "met": verdict == "pass", "evidence": "src/feature.py:1", "tests": ["test_f"]} for n in (1, 2)]
+            subprocess.run(["git", "add", "-A", "--", "src", "tests"], cwd=cwd, capture_output=True)
             harness(cwd, "hook", "judge-stop", stdin=report("judge", {"verdict": verdict, "task": task, "criteria": crit, "findings": [], "tests": {"command": "true", "result": "passed"}, "summary": "s"}))
             done(d, h)
         elif step == "diagnose":

@@ -177,6 +177,7 @@ class Project(object):
         self.write("src/search.py", "def search(names, q):  # %s\n    return [n for n in names if q.lower() in "
                                     "n.lower()]\n" % marks)
         self.write("tests/test_search.py", "def test_contains():  # %s\n    assert True\n" % marks)
+        self.command("git", "add", "src/search.py", "tests/test_search.py")
         for task in tasks:
             self.judge_pass(task)
 

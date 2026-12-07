@@ -152,6 +152,7 @@ class Project(unittest.TestCase):
             "def search(names, q):  # AC-7.1-1\n    return [n for n in names if q.lower() in n.lower()]\n")
         (cls.project / "tests").mkdir(exist_ok=True)
         (cls.project / "tests/test_search.py").write_text("def test_contains():  # AC-7.1-1\n    assert True\n")
+        cls.command("git", "add", "src/search.py", "tests/test_search.py")
 
     @classmethod
     def tearDownClass(cls):
