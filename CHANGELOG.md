@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Delivery waits for the checks a pull request's workflows register.** In a pilot run the deliverer ran
+  `gh pr checks` 2 seconds after `gh pr create`, got "no checks reported", and reported `delivered` with
+  `checks: "none"`. The `verify` check appeared 20 seconds later; a red one would have gone unnoticed.
+  - **The rule.** A workflow runs on every pull request when it is a `*.yml` or `*.yaml` file directly in
+    `.github/workflows/` at `HEAD` whose `on:` names `pull_request` or `pull_request_target` without a branch or path
+    filter (and, with `types`, at least one of `opened`, `synchronize`, `reopened`), or `push` without a branch, tag or
+    path filter. The installed `harness-verify.yml` counts.
+  - **deliver-stop and delivery-record.** Both refuse `delivered` with `checks: "none"` while such a workflow exists,
+    and name it.
+  - **next.** A refused `delivered` report the deliverer kept on its second stop no longer makes the task `done`:
+    `next` returns `deliver` to the deliverer again, with the refusal in `needed`.
+  - **The deliverer.** After "no checks reported" it lists the pushed commit's workflows and, if one runs on pull
+    requests, waits (`sleep 15`, then `gh pr checks --watch --fail-fast` again) up to 3 minutes. No check after that is
+    `ci-failed` with `checks: "pending"` and a finding for the user.
+  - **Tests.** New `tests/test-delivery-checks.py`.
 - **Docs: a thin install has no pre-push hook.** `backbone/HOOKS.md`, `AGENTS.md` and the deliverer said every push
   runs `verify` locally; in thin mode only the pre-commit shim is installed (ADR-001, `docs/install.md`), so CI's
   `harness-verify` is the push check. They now say the pre-push hook is a full install's. Found in the supervised docs

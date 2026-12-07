@@ -105,6 +105,7 @@ no-merge-profile|the no-merge profile: every merge path, per profile in harness.
 task-budget|the per-task spend cap: the ledger across resumes, the proxy's refusal, cost on the receipt (ADR-008; properties need hypothesis)
 intake|intake: provenance, dedupe, the trusted-sender verdict, request text as data (ADR-008; properties need hypothesis)
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
+delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
 agent-hooks|agents' own hooks record verdicts and keep write scopes
 agent-config|the agent CLIs' own configuration: agents can't change it, a setting that turns the harness off is an error, hooks run python3 -I
 admission|third-party bundles: admission records, revocation, skills that run as they load (ADR-006; properties need hypothesis)

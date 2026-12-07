@@ -9538,6 +9538,10 @@ def delivery_step(step):
         return dict(step, step="deliver", role=None, needed="an origin remote to push to (or the user turns "
                                                              "delivery off: HARNESS_DELIVER=\"off\")")
     last = latest_delivery(head)
+    # The deliver-stop hook logs a refused report when the deliverer insists on its second stop.
+    if last and last.get("delivery") == "delivered" and last.get("problems"):
+        return dict(step, step="deliver", role="deliverer", head=head[:12],
+                    needed="the last delivery report was refused: %s" % " ".join(map(str, last["problems"])))
     if last and last.get("delivery") == "delivered":
         return dict(step, step="done", role=None, pr=last.get("pr"))
     if last:
@@ -13366,6 +13370,9 @@ def delivery_record(task, report):
             problems.append("there are uncommitted changes, so the PR doesn't hold what was reviewed")
         if report.get("checks") not in ("passed", "none"):
             problems.append("checks are %r: record ci-failed, or wait until they pass" % report.get("checks"))
+        unwatched = unwatched_checks(report.get("checks"))
+        if unwatched:
+            problems.append(unwatched)
     elif outcome in DELIVERY_OUTCOMES and (not findings or not all(isinstance(f, dict) and f.get("owner")
                                                                    for f in findings)):
         problems.append("a %s report lists the findings that stopped delivery, each with an owner" % outcome)
@@ -13818,6 +13825,123 @@ def record_review(data):
 
 
 DELIVERY_OUTCOMES = ("delivered", "hold", "ci-failed")
+# The triggers that run a workflow on every push to a pull request's branch, each with the keys that narrow it.
+PR_TRIGGERS = {"pull_request": ("branches", "branches-ignore", "paths", "paths-ignore"),
+               "pull_request_target": ("branches", "branches-ignore", "paths", "paths-ignore"),
+               "push": ("branches", "branches-ignore", "tags", "tags-ignore", "paths", "paths-ignore")}
+PR_PUSH_TYPES = ("opened", "synchronize", "reopened")
+FLOW_TOKEN = re.compile(r"""\s*([\[\]{},:]|"[^"]*"|'[^']*'|[^\[\]{},:\s][^\[\]{},:]*)""")
+
+
+def yaml_item(text):
+    """Whether a stripped YAML line is a block sequence item."""
+    return text == "-" or text.startswith("- ")
+
+
+def flow_node(tokens, at):
+    """The YAML flow node that starts at tokens[at] (a list, a dict or an unquoted scalar), and the index after it."""
+    token = tokens[at]
+    if token not in ("[", "{"):
+        return token.strip().strip("\"'"), at + 1
+    close, items, at = "]" if token == "[" else "}", [], at + 1
+    while tokens[at] != close:
+        if tokens[at] == ",":
+            at += 1
+            continue
+        key, at = flow_node(tokens, at)
+        value = None
+        if tokens[at] == ":" and tokens[at + 1] not in (",", close):
+            value, at = flow_node(tokens, at + 1)
+        elif tokens[at] == ":":
+            at += 1
+        items.append((key, value))
+    return (dict(items) if close == "}" else [key for key, _ in items]), at + 1
+
+
+def flow_value(text):
+    """A YAML flow value: a list for [...], a dict for {...}, else the unquoted scalar; None when it can't be read."""
+    tokens = FLOW_TOKEN.findall(text)
+    try:
+        value, end = flow_node(tokens, 0)
+    except (IndexError, TypeError):
+        return None
+    return value if end == len(tokens) else None
+
+
+def block_node(lines):
+    """A YAML block node from its (indent, text) lines, comments removed: a list, a dict, or None without lines."""
+    if not lines:
+        return None
+    indent = lines[0][0]
+    if yaml_item(lines[0][1]):
+        return [flow_value(text[1:].strip()) for depth, text in lines if depth == indent and yaml_item(text)]
+    node = {}
+    for at, (depth, text) in enumerate(lines):
+        if depth != indent or yaml_item(text):
+            continue
+        key, _, rest = text.partition(":")
+        children = []
+        for child in lines[at + 1:]:
+            if child[0] < indent or (child[0] == indent and not yaml_item(child[1])):
+                break
+            children.append(child)
+        node[key.strip().strip("\"'")] = flow_value(rest.strip()) if rest.strip() else block_node(children)
+    return node
+
+
+def workflow_triggers(text):
+    """The events a GitHub Actions workflow's top-level on: key names, each with its settings ({} without one)."""
+    lines = [re.sub(r"(^|\s)#.*", "", line).rstrip() for line in text.splitlines()]
+    start = next((at for at, line in enumerate(lines) if re.match(r"""(on|"on"|'on')\s*:""", line)), None)
+    if start is None:
+        return {}
+    rest = lines[start].partition(":")[2].strip()
+    block = []
+    for line in lines[start + 1:]:
+        if line and not line[0].isspace() and not yaml_item(line):
+            break
+        if line:
+            block.append((len(line) - len(line.lstrip()), line.strip()))
+    events = flow_value(rest) if rest else block_node(block)
+    if isinstance(events, list):
+        return {str(event): None for event in events}
+    if isinstance(events, dict):
+        return events
+    return {events: None} if events else {}
+
+
+def runs_on_every_pull_request(triggers):
+    """Whether a workflow with these triggers runs on every push to a pull request's branch."""
+    for event, filters in PR_TRIGGERS.items():
+        if event not in triggers:
+            continue
+        settings = triggers[event] if isinstance(triggers[event], dict) else {}
+        if any(key in settings for key in filters):
+            continue
+        types = settings.get("types")
+        types = [types] if isinstance(types, str) else types
+        if event == "push" or types is None or set(types) & set(PR_PUSH_TYPES):
+            return True
+    return False
+
+
+def pull_request_workflows():
+    """The workflows in the commit being delivered (HEAD, not the working tree) that run on every pull request."""
+    names = git("ls-tree", "--name-only", "HEAD", ".github/workflows/").splitlines()
+    return [name for name in names if name.endswith((".yml", ".yaml"))
+            and runs_on_every_pull_request(workflow_triggers(git("show", "HEAD:" + name)))]
+
+
+def unwatched_checks(checks):
+    """Why a "delivered" report with these checks skipped CI: "none" while a workflow runs on every pull request, whose
+    checks GitHub registers some seconds after the push. None when it didn't."""
+    workflows = pull_request_workflows() if checks == "none" else []
+    if not workflows:
+        return None
+    return ('checks is "none", but %s %s on every pull request, and %s checks register some seconds after the push: '
+            "wait for them (gh pr checks --watch --fail-fast again) and report what they say; if none registers, "
+            'report ci-failed with checks "pending"' % (", ".join(workflows), "runs" if len(workflows) == 1 else "run",
+                                                        "its" if len(workflows) == 1 else "their"))
 
 
 def record_delivery(data):
@@ -13845,6 +13969,9 @@ def record_delivery(data):
             problems.append("HEAD %s is not pushed to its upstream branch." % (head[:12] or "?"))
         if report.get("checks") not in ("passed", "none"):
             problems.append("CI checks are %r; report ci-failed, or wait until they pass." % report.get("checks"))
+        unwatched = unwatched_checks(report.get("checks"))
+        if unwatched:
+            problems.append(unwatched + ".")
     elif not findings:
         problems.append("A %s report lists the findings that stopped delivery, each with an owner." % outcome)
     if problems and not data.get("stop_hook_active"):
