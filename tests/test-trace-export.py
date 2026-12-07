@@ -291,6 +291,7 @@ class TracedProject(Project):
         cls.write_spec("7.1")
         tasks = cls.project / "backbone/3-TASKS.md"
         tasks.write_text(tasks.read_text() + TASKS)
+        cls.command("git", "add", "src/search.py", "tests/test_search.py", "tests/test_search_empty.py")
         cls.judge("7.1", [("AC-7.1-1", ["test_contains"]), ("AC-7.1-2", ["test_empty"])],
                   findings=[{"severity": "minor", "file": "src/search.py", "line": 2, "issue": "No docstring"}])
         cls.set_task("7.1", "x")
@@ -302,6 +303,7 @@ class TracedProject(Project):
                   SEARCH + "\n\ndef by_email(emails, q):\n    return [e for e in emails if e.startswith(q)]\n")
         cls.write("tests/test_email.py", "def test_email():  # AC-7.2-1\n    assert True\n")
         cls.command("git", "mv", "tests/test_search_empty.py", "tests/test_empty_query.py")
+        cls.command("git", "add", "tests/test_email.py")
         cls.judge("7.2", [("AC-7.2-1", ["test_email"])])
         reviewed = cls.harness("hook", "review-stop", input=json.dumps({
             "agent_type": "reviewer", "last_assistant_message": final_message(
