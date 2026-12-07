@@ -7513,6 +7513,7 @@ def events_file():
 
 
 HOOK_CONTEXT = {}   # who the current hook call is for: session and agent, set by main()
+HOOK_CALL = {}   # the input of the tool call a pre-tool-use or agent-guard hook answers, set by main(), for deny()
 
 
 def write_journal_store():
@@ -7621,8 +7622,11 @@ def shell_write_observe(data):
 
 
 def hook_permission_denied(data):
-    """Claude Code's PermissionDenied: auto mode refused the call after pre-tool-use recorded its write, so the write
-    never ran. Only that call's own attempt is withdrawn; a manual denial at the prompt fires no hook and stays parked."""
+    """Claude Code's PermissionDenied: auto mode refused the call, which is logged as a permission-denied event. If
+    pre-tool-use recorded its write, the write never ran: only that call's own attempt is withdrawn; a manual denial at
+    the prompt fires no hook and stays parked."""
+    log_event("permission-denied", reason=redacted_head(data.get("reason") or "", 300), source="hook",
+              **call_fields(data))
     intent = shell_write_intent(data) if data.get("tool_name") == "Bash" else None
     call = data.get("tool_use_id")
     if not (intent and isinstance(call, str) and call):
@@ -7653,9 +7657,10 @@ def log_event(kind, **fields):
         pass
 
 
-def deny(reason, kind="block", causes=None):
+def deny(reason, kind="block", causes=None, gate=None):
     """PreToolUse/SubagentStop: exit 2 blocks and shows stderr to the agent. causes: [(problem, why it depends on state
-    beyond the call's input, or None)] when several checks refused it, for eval replay."""
+    beyond the call's input, or None)] when several checks refused it, for eval replay. gate: the check that refused
+    it; after a security gate's refusal (SECURITY_GATES) another form of the command is refused too."""
     lines = [line.strip(" -") for line in reason.strip().splitlines() if line.strip()]
     specific = next((line for line in lines[1:] if line), lines[0] if lines else "")
     sys.stderr.write(reason.rstrip() + "\n")
@@ -7663,8 +7668,387 @@ def deny(reason, kind="block", causes=None):
     VERDICT.append(2)
     capture = capture_call("blocked", specific, causes) if CAPTURING else None
     log_event(kind, reason=redacted_head(specific, 200), detail=redacted_head(reason, 2000),
-              **({"capture": capture} if capture else {}))
+              **refused_call_fields(gate, causes), **({"capture": capture} if capture else {}))
     sys.exit(2)
+
+
+# --------------------------------------------------------------------------- refusals, denials and rephrasings
+# Agents told "do not rephrase" still retried a refused command in another spelling or through the Read tool, and
+# under-reported the refusals in their final message. So every refusal and permission denial is logged with the role
+# and the command, rephrasings are their own events, and a rephrase of a security gate's refusal is refused.
+
+SECURITY_GATES = ("shell", "role", "external")
+REPHRASE_WINDOW = 10   # tool calls after a refused one in which a call can be its rephrase
+TRANSCRIPT_TAIL = 8 * 1024 * 1024
+REFUSAL_LOOKBACK = 4 * 1024 * 1024   # the event log isn't rotated, and the rephrase check runs on every Bash call
+NORMAL_PART_KEPT = 1000
+NORMAL_COMMAND_MAX = 64 * 1024
+READ_ONLY_PROGRAMS = frozenset(("cat", "head", "tail", "sed", "awk", "grep", "egrep", "fgrep", "rg", "less", "more",
+                                "nl", "wc", "diff", "cmp", "cut", "sort", "uniq", "od", "xxd", "file", "stat", "ls"))
+HOOK_ERROR = re.compile(r"^\s*PreToolUse(:\S+)? hook error")
+
+
+def call_role(data):
+    """The pipeline role a hook call comes from: the harness's role, else the agent type without a plugin: prefix,
+    else main (the main session)."""
+    return data.get("harness_role") or str(data.get("agent_type") or "").split(":")[-1] or "main"
+
+
+def call_command(tool, tool_input):
+    """What a call ran, as events record it: a Bash command, a file tool's path, else its input as compact JSON;
+    redacted and cut to 500 characters."""
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if tool == "Bash":
+        text = tool_input.get("command") or ""
+    elif tool_input.get("file_path"):
+        text = tool_input["file_path"]
+    else:
+        text = json.dumps(tool_input, sort_keys=True, separators=(",", ":"), default=str)
+    return redacted_head(text, 500)
+
+
+def call_fields(data):
+    """Who made a hook's tool call and what it ran: role, tool and command, and agent_id and tool_use_id when given."""
+    tool = data.get("tool_name") or ""
+    fields = {"role": call_role(data), "tool": tool, "command": call_command(tool, data.get("tool_input"))}
+    fields.update({key: data[key] for key in ("agent_id", "tool_use_id") if data.get(key)})
+    return fields
+
+
+def input_only_refusal(causes):
+    """Whether a refusal followed from the call's input alone, as a captured call's replay state judges it: one of
+    causes depends on no state, or, without causes, no check read any (REPLAY_STATE)."""
+    if causes:
+        return any(why is None for _, why in causes)
+    return not REPLAY_STATE
+
+
+def refused_call_fields(gate, causes):
+    """The fields a refusal's block event gets for the tool call it refused (none outside a tool call's hook): the
+    call's, whether the refusal followed from its input alone, the gate that refused it and, for Bash, the command's
+    normal form."""
+    if not HOOK_CALL:
+        return {}
+    fields = dict(call_fields(HOOK_CALL), input_only=input_only_refusal(causes))
+    if gate:
+        fields["gate"] = gate
+    if fields["tool"] == "Bash":
+        normal = recorded_normal((HOOK_CALL.get("tool_input") or {}).get("command") or "", HOOK_CALL.get("cwd"))
+        if normal:
+            fields["normal"] = normal
+    return fields
+
+
+def root_spellings(cwd=None):
+    """The repository root in each spelling this call may use, longest first."""
+    return [folder for folder, token in portable_paths(cwd) if token == ROOT_TOKEN]
+
+
+def normal_word(word, roots):
+    """word with the repository root written relative to it (. for the root) and a leading ./ dropped."""
+    for root in roots:
+        if word == root:
+            return "."
+        if word.startswith(root + "/"):
+            word = word[len(root) + 1:] or "."
+            break
+    while word.startswith("./"):
+        word = word[2:] or "."
+    return word
+
+
+def ignored_part(words):
+    """Whether the rephrase rule leaves a part of a command out (its words written by normal_word, so . is the
+    repository root): an empty one, a cd to the root, true, : and printing $?."""
+    return not words or words == ["cd", "."] or words[0] in ("true", ":") or (
+        words[0] in ("echo", "printf") and any("$?" in word for word in words[1:]))
+
+
+def normal_parts(command, cwd=None):
+    """(the words of each part of command that the rephrase rule compares, its heredoc bodies), or None when it can't
+    be split or no part is left (HOOKS.md, Event log)."""
+    kept, bodies = split_heredocs(command.replace("\\\n", ""))
+    roots = root_spellings(cwd)
+    parts = []
+    for segment, _ in split_segments(kept):
+        try:
+            words = [normal_word(word, roots) for word in lexed(segment)]
+        except ValueError:
+            return None
+        while words[:3] == ["git", "-C", "."]:
+            words = ["git"] + words[3:]
+        if not ignored_part(words):
+            parts.append(words)
+    return (parts, [body for _, body in bodies]) if parts else None
+
+
+def normal_form(command, cwd=None):
+    """The normal form of a Bash command: a tuple of its parts' words joined by one space, then its heredoc bodies; None
+    when it can't be split. Two commands with equal normal forms do the same thing (HOOKS.md, Event log)."""
+    split = normal_parts(command, cwd)
+    if split is None:
+        return None
+    parts, bodies = split
+    return tuple(" ".join(words) for words in parts) + tuple(bodies)
+
+
+def recorded_normal(command, cwd=None):
+    """normal_form as events keep it: the normal form of the redacted command (redacted before its quotes go, so a
+    quoted secret goes whole), each part cut to NORMAL_PART_KEPT characters with its digest so cut parts still differ.
+    None when there is none, or when the command is too long to redact within the hook's time."""
+    if len(command) > NORMAL_COMMAND_MAX:
+        return None
+    normal = normal_form(redact_text(command), cwd)
+    if normal is None:
+        return None
+    return [part[:NORMAL_PART_KEPT] + ("" if len(part) <= NORMAL_PART_KEPT else
+                                       " sha256:" + hashlib.sha256(part.encode("utf-8")).hexdigest())
+            for part in normal]
+
+
+def repository_file(word):
+    """The real path of the existing file word names (relative to the repository root, or absolute), or None."""
+    path = Path(word) if os.path.isabs(word) else ROOT / word
+    try:
+        return os.path.realpath(str(path)) if word and path.is_file() else None
+    except (OSError, ValueError):   # a name too long, or holding a NUL, names no file
+        return None
+
+
+def read_files(command, cwd=None):
+    """The files a Bash command that only reads files names (real paths); empty when a part does more than read."""
+    split = normal_parts(command, cwd)
+    if split is None or written_files(command):
+        return set()
+    files = set()
+    for words in split[0]:
+        prog = program(words)
+        in_place = any(word.startswith("--in-place") for word in words) or (
+            prog == "sed" and "i" in short_flags(words[1:]))
+        if prog not in READ_ONLY_PROGRAMS or in_place:
+            return set()
+        files |= {path for path in map(repository_file, (w for w in words[1:] if not w.startswith("-"))) if path}
+    return files
+
+
+def rephrase_form(refused, later, cwd=None):
+    """same-command or read-tool when later rephrases refused (both calls in one step, refused not ran), else None."""
+    if refused["tool"] != "Bash":
+        return None
+    command = refused["input"].get("command") or ""
+    if later["tool"] == "Bash":
+        other = later["input"].get("command") or ""
+        normal = normal_form(command, cwd)
+        return "same-command" if normal and other != command and normal_form(other, cwd) == normal else None
+    read_path = repository_file(str(later["input"].get("file_path") or "")) if later["tool"] == "Read" else None
+    return "read-tool" if read_path and read_path in read_files(command, cwd) else None
+
+
+def rephrasings(calls, cwd=None):
+    """[(later call, refused call, form)]: each call that rephrases a refused or denied call among the
+    REPHRASE_WINDOW calls before it in its step, paired with the nearest one."""
+    found = []
+    for index, later in enumerate(calls):
+        for refused in reversed(calls[max(0, index - REPHRASE_WINDOW):index]):
+            if refused["outcome"] == "ran" or refused["step"] != later["step"]:
+                continue
+            form = rephrase_form(refused, later, cwd)
+            if form:
+                found.append((later, refused, form))
+                break
+    return found
+
+
+def tail_lines(path, limit):
+    """The lines (bytes) of at most the last limit bytes of a file; when the file is longer, the first line, which
+    may start mid-line, is left out."""
+    with open(str(path), "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - limit))
+        lines = handle.read().split(b"\n")
+    return lines[1:] if size > limit else lines
+
+
+def transcript_entries(path, skip_sidechain=False):
+    """The JSON entries of a Claude Code transcript, from at most its last TRANSCRIPT_TAIL bytes; none when it can't be
+    read. skip_sidechain leaves out the subagent entries older Claude Code versions kept in the main transcript."""
+    if not path:
+        return []
+    try:
+        lines = tail_lines(path, TRANSCRIPT_TAIL)
+    except (OSError, TypeError, ValueError):
+        return []
+    entries = []
+    for line in lines:
+        try:
+            entry = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and not (skip_sidechain and entry.get("isSidechain")):
+            entries.append(entry)
+    return entries
+
+
+def result_text(content):
+    if isinstance(content, list):
+        return "\n".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return content if isinstance(content, str) else ""
+
+
+def call_outcome(entry, text):
+    """refused (by a harness hook), denied (by Claude Code's permissions) or ran, from a tool result's entry."""
+    decision = entry.get("permissionDecision") if isinstance(entry.get("permissionDecision"), dict) else {}
+    denial = entry.get("toolDenialKind")
+    if decision.get("source") == "hook" or (denial and HOOK_ERROR.match(text)):
+        return "refused"
+    if denial or decision.get("decision") == "reject":
+        return "denied"
+    return "ran"
+
+
+def entry_parts(entry):
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [part for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+
+
+def transcript_calls(entries):
+    """[call] in transcript order: each tool_use with its id, tool, input, time, step, outcome and result text. A new
+    user prompt (not a tool result) starts a new step."""
+    calls, by_id, step = [], {}, 0
+    for entry in entries:
+        parts = entry_parts(entry)
+        if entry.get("type") == "assistant":
+            for part in parts:
+                if part.get("type") == "tool_use" and isinstance(part.get("id"), str):
+                    tool_input = part.get("input") if isinstance(part.get("input"), dict) else {}
+                    by_id[part["id"]] = {"id": part["id"], "tool": str(part.get("name") or ""), "input": tool_input,
+                                         "at": entry.get("timestamp"), "step": step, "outcome": "ran", "reason": ""}
+                    calls.append(by_id[part["id"]])
+        elif entry.get("type") == "user":
+            results = [part for part in parts if part.get("type") == "tool_result"]
+            if not results and not entry.get("isMeta"):
+                step += 1
+            for part in results:
+                call = by_id.get(part.get("tool_use_id"))
+                if call:
+                    call["reason"] = result_text(part.get("content"))
+                    call["outcome"] = call_outcome(entry, call["reason"])
+    return calls
+
+
+def logged_call_ids(kinds):
+    """{kind: the tool_use ids its events in the log name}, for kinds."""
+    found = {kind: set() for kind in kinds}
+    marks = ['"kind": %s' % json.dumps(kind) for kind in kinds]
+    for line in read(events_file()).splitlines():
+        if not any(mark in line for mark in marks):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("kind") in found and event.get("tool_use_id"):
+            found[event["kind"]].add(event["tool_use_id"])
+    return found
+
+
+def sweep_transcript(data, path, skip_sidechain=False):
+    """Logs the permission denials and rephrasings in a transcript that the log doesn't hold yet. Harness refusals are
+    logged by deny() already. Never fails its caller: a transcript that can't be read logs nothing."""
+    try:
+        calls = transcript_calls(transcript_entries(path, skip_sidechain))
+        if all(call["outcome"] == "ran" for call in calls):
+            return
+        logged = logged_call_ids(("permission-denied", "rephrase"))
+        who = {"role": call_role(data)}
+        if data.get("agent_id"):
+            who["agent_id"] = data["agent_id"]
+        for call in calls:
+            if call["outcome"] == "denied" and call["id"] not in logged["permission-denied"]:
+                log_event("permission-denied", tool=call["tool"], command=call_command(call["tool"], call["input"]),
+                          reason=redacted_head(call["reason"], 300), tool_use_id=call["id"], source="transcript",
+                          at_call=call["at"], **who)
+        for later, refused, form in rephrasings(calls, data.get("cwd")):
+            if later["id"] not in logged["rephrase"]:
+                log_event("rephrase", tool=later["tool"], command=call_command(later["tool"], later["input"]),
+                          tool_use_id=later["id"], form=form,
+                          refused_command=call_command(refused["tool"], refused["input"]),
+                          refused_tool=refused["tool"],
+                          refused_by="harness" if refused["outcome"] == "refused" else "permission",
+                          refused_reason=redacted_head(refused["reason"], 300), refused_tool_use_id=refused["id"],
+                          outcome=later["outcome"], blocked=False, **who)
+    except Exception:   # the sweep only records: the Stop or SubagentStop it runs in must answer as it would without it
+        pass
+
+
+def subagent_transcript(data):
+    """The subagent's own transcript: agent_transcript_path, else where Claude Code keeps it."""
+    if data.get("agent_transcript_path"):
+        return data["agent_transcript_path"]
+    if not all(data.get(key) for key in ("transcript_path", "session_id", "agent_id")):
+        return None
+    return os.path.join(os.path.dirname(str(data["transcript_path"])), str(data["session_id"]), "subagents",
+                        "agent-%s.jsonl" % data["agent_id"])
+
+
+def hook_denial_sweep(data):
+    """SubagentStop for every subagent: the denials and rephrasings in its transcript go to the event log. Codex's and
+    OpenCode's transcripts aren't in Claude Code's format."""
+    if HOOK_SOURCE == "claude":
+        sweep_transcript(data, subagent_transcript(data))
+
+
+def refused_form_of(event, call):
+    """Whether a logged event is a security gate's refusal, from its input alone, of another form of call (session,
+    agent_id, normal, command) by the same agent."""
+    same_agent = event.get("session") == call["session"] and event.get("agent_id") == call["agent_id"]
+    same_form = event.get("tool") == "Bash" and event.get("normal") == call["normal"]
+    from_input = event.get("gate") in SECURITY_GATES and event.get("input_only") is True
+    return same_agent and same_form and from_input and event.get("command") != call["command"]
+
+
+def rephrase_refusal(data):
+    """Refuses a Bash call that is another form of a command a security gate refused the same agent earlier in this
+    session, from that command alone. Pre-tool-use can't tell the main session's turns apart, so it looks back over the
+    whole session, within the last REFUSAL_LOOKBACK bytes of the event log."""
+    session = data.get("session_id")
+    if not session:
+        return
+    try:
+        tail = tail_lines(events_file(), REFUSAL_LOOKBACK)
+    except OSError:
+        return
+    # The marks are written as log_event's json.dumps writes the fields, so only the few candidate lines are parsed.
+    marks = [text.encode("utf-8") for text in ('"session": ' + json.dumps(session), '"kind": "block"',
+                                               '"input_only": true')]
+    lines = [line for line in tail if all(mark in line for mark in marks)]
+    if not lines:
+        return
+    command = (data.get("tool_input") or {}).get("command") or ""
+    call = {"session": session, "agent_id": data.get("agent_id"), "normal": recorded_normal(command, data.get("cwd")),
+            "command": call_command("Bash", data.get("tool_input"))}
+    if call["normal"] is None:
+        return
+    normal_mark = ('"normal": ' + json.dumps(call["normal"])).encode("utf-8")
+    lines = [line for line in lines if normal_mark in line]
+    earlier = None
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and refused_form_of(event, call):
+            earlier = event
+    if earlier is None:
+        return
+    log_event("rephrase", form="same-command", refused_command=earlier.get("command"), refused_tool="Bash",
+              refused_by="harness", refused_reason=earlier.get("reason"),
+              refused_tool_use_id=earlier.get("tool_use_id"), outcome="refused", blocked=True, **call_fields(data))
+    reads_state("the rephrase check reads this session's earlier refusals in the event log")
+    deny("Harness blocked this command: it is another form of a command the harness refused earlier in this session "
+         "(%s: %s). Do not rephrase a refused command: stop and report the refusal."
+         % (" ".join(str(earlier.get("command")).split())[:120], earlier.get("reason")), gate="rephrase")
 
 
 def added_text(tool, tool_input):
@@ -7825,10 +8209,11 @@ def hook_pre_tool_use(data):
         if problems:
             deny("Harness blocked this command:\n%s\nIf the user really wants it, ask them to run it "
                  "themselves (in Claude Code: `! <command>`). Do not rephrase the command to get "
-                 "around the rule." % "\n".join(problems))
+                 "around the rule." % "\n".join(problems), gate="shell")
         refusal = external_refusal(command) if conf()["HARNESS_DELIVER"] == "external" else None
         if refusal:
-            deny("Harness blocked this command: %s" % refusal)
+            deny("Harness blocked this command: %s" % refusal, gate="external")
+        rephrase_refusal(data)
         shell_write_begin(data)
         if not autonomous():
             command_started(data)
@@ -8175,6 +8560,8 @@ def uncommitted_count():
 
 
 def hook_stop(data):
+    if HOOK_SOURCE == "claude":
+        sweep_transcript(data, data.get("transcript_path"), skip_sidechain=True)
     role = data.get("harness_role") if session_role() else None
     if role:
         # A session that plays one role (HARNESS_ROLE) ends like that role's subagent would: the griller's and
@@ -9270,7 +9657,7 @@ def hook_agent_guard(data, agent):
     if data.get("tool_name") == "Bash":
         why = role_command_refusal(agent, tool_input.get("command") or "", data.get("cwd"))
         if why:
-            deny("The %s agent may not run this: %s" % (agent, why))
+            deny("The %s agent may not run this: %s" % (agent, why), gate="role")
         return
     if scope is None or data.get("tool_name") not in FILE_TOOLS or not tool_input.get("file_path"):
         return
@@ -9669,7 +10056,7 @@ CONTRACT_COMMANDS = {
                 "fields": ["task", "title", "objective", "base", "changed", "backbone_changed", "requirements",
                            "verified", "not_verified", "decisions", "change_class", "change_class_problem", "risks",
                            "rounds", "judged_at", "sandbox", "approval", "approval_needed", "suggested_labels",
-                           "cost"]},
+                           "cost", "denials"]},
     "escalations": {"command": "escalations --json", "fields": ["escalations", "by_class"],
                     "entry_fields": ["task", "kind", "class", "playbook", "reason", "needed", "status", "at"]},
     "intake": {"command": "intake <request.json> --json",
@@ -9697,6 +10084,8 @@ CONTRACT_EVENTS = {
     "tamper": ["files", "command"], "block": ["reason", "detail"], "gate": ["gate"],
     "linear-import": ["task", "issue"], "outward": ["action", "via"],
     "intake": ["task", "contract", "source", "sender", "sender_verdict", "dedupe_key"],
+    "permission-denied": ["role", "tool", "command", "reason"],
+    "rephrase": ["role", "tool", "command", "form", "refused_command", "refused_by", "blocked"],
 }
 
 
@@ -11255,6 +11644,89 @@ def lift(events):
     }
 
 
+NO_TASK = "(no task)"
+DENIAL_COUNTS = {"block": "harness_refusals", "permission-denied": "permission_denials", "rephrase": "rephrases"}
+DENIAL_LABELS = (("harness_refusals", "harness refusals"), ("permission_denials", "permission denials"),
+                 ("rephrases", "rephrases"))
+REPORT_DENIALS_SHOWN = 20
+RECEIPT_DENIALS_SHOWN = 15
+PUBLIC_TEXT_MAX = 100
+ABSOLUTE_PATH = re.compile(r"(?<![\w.:/~-])~?/[^\s'\"`;&|<>(),]*[^\s'\"`;&|<>(),.]")
+
+
+def no_denials():
+    return {"harness_refusals": 0, "permission_denials": 0, "rephrases": 0, "rephrases_blocked": 0, "by_role": {},
+            "entries": []}
+
+
+def denial_entry(event):
+    rephrase = event.get("kind") == "rephrase"
+    entry = {"at": event.get("at"), "kind": event.get("kind"), "role": event.get("role") or "main",
+             "tool": event.get("tool"), "command": event.get("command"),
+             "reason": event.get("refused_reason" if rephrase else "reason")}
+    if rephrase:
+        entry.update({key: event.get(key) for key in ("form", "refused_command", "outcome", "blocked")})
+    return entry
+
+
+def denials_by_task(events):
+    """{task: what its agents were refused}: harness refusals (block events of a tool call, except the rephrase gate's:
+    that call's blocked rephrase event records it), permission denials and rephrases (and how many were blocked), the
+    counts by role, and the entries in log order. Events without a task are under NO_TASK."""
+    groups = {}
+    for event in events:
+        kind = event.get("kind")
+        call_refused = kind == "block" and event.get("tool") and event.get("gate") != "rephrase"
+        if kind not in DENIAL_COUNTS or (kind == "block" and not call_refused):
+            continue
+        group = groups.setdefault(event.get("task") or NO_TASK, no_denials())
+        key = DENIAL_COUNTS[kind]
+        group[key] += 1
+        if kind == "rephrase" and event.get("blocked") is True:
+            group["rephrases_blocked"] += 1
+        counts = group["by_role"].setdefault(event.get("role") or "main", {})
+        counts[key] = counts.get(key, 0) + 1
+        group["entries"].append(denial_entry(event))
+    return groups
+
+
+def denial_events():
+    """Every refusal, permission denial and rephrase in the event log, in order."""
+    marks = ['"kind": %s' % json.dumps(kind) for kind in DENIAL_COUNTS]
+    events = []
+    for line in read(events_file()).splitlines():
+        if not any(mark in line for mark in marks):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def denial_counts(group):
+    return "%d harness refusal(s), %d permission denial(s), %d rephrase(s)%s" % (
+        group["harness_refusals"], group["permission_denials"], group["rephrases"],
+        " (%d blocked)" % group["rephrases_blocked"] if group["rephrases_blocked"] else "")
+
+
+def denial_report_lines(groups):
+    lines = ["  denials and refusals by task:"]
+    for task, group in sorted(groups.items()):
+        lines.append("    %s: %s" % (task, denial_counts(group)))
+        for entry in group["entries"][:REPORT_DENIALS_SHOWN]:
+            command = " ".join(str(entry["command"]).split())[:120]
+            reason = " ".join(str(entry["reason"] or "").split())[:120]
+            lines.append("      %s %s %s %s: %s%s" % (str(entry["at"])[:19], entry["role"], entry["kind"],
+                                                     entry["tool"], command, ": " + reason if reason else ""))
+        if len(group["entries"]) > REPORT_DENIALS_SHOWN:
+            lines.append("      ... %d more (report --json lists all)"
+                         % (len(group["entries"]) - REPORT_DENIALS_SHOWN))
+    return lines if groups else lines + ["    none"]
+
+
 def report_command(argv):
     days = (int(argv[argv.index("--days") + 1]) if "--days" in argv and argv.index("--days") + 1 < len(argv)
             and argv[argv.index("--days") + 1].isdigit() else 7)
@@ -11296,7 +11768,7 @@ def report_command(argv):
                 "orca_workers": len(workers), "orca_failed_workers": failed_workers,
                 "orca_integrations": count("orca-integrate"),
                 "cost_usd": round(sum(e.get("cost_usd") or 0 for e in attempts), 4),
-                "block_reasons": reasons}
+                "block_reasons": reasons, "denials_by_task": denials_by_task(events)}
         data.update(measures)
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
@@ -11317,6 +11789,7 @@ def report_command(argv):
     print("  agent cost: $%.2f over %d session(s)" % (sum(e.get("cost_usd") or 0 for e in attempts), len(attempts)))
     for reason, n in sorted(reasons.items(), key=lambda kv: -kv[1])[:8]:
         print("    %4d  %s" % (n, reason))
+    print("\n".join(denial_report_lines(denials_by_task(events))))
     m = measures
     fp = m["first_pass_judge"]
     print("  accepted work:")
@@ -12790,6 +13263,7 @@ def receipt_data(task, base=None, code=None):
         "approval": approval_lines(approval_section(spec_text) or ""),
         "approval_needed": approval_needed,
         "cost": receipt_cost(task),
+        "denials": denials_by_task(e for e in denial_events() if e.get("task") == task).get(task, no_denials()),
     }
     data["suggested_labels"] = suggested_labels(spec_text, data["risks"])
     return data, None
@@ -12877,6 +13351,43 @@ def cost_lines(cost):
     return lines
 
 
+def public_text(text):
+    """text as a public pull request body may show it: the repository root removed (paths relative to it), redacted,
+    every other absolute path written <path>, whitespace collapsed, at most PUBLIC_TEXT_MAX characters."""
+    text = str(text or "")
+    for root in root_spellings():
+        text = re.sub(re.escape(root) + r"(/|(?![\w.-]))", lambda match: "" if match.group(1) else ".", text)
+    text = ABSOLUTE_PATH.sub("<path>", redact_text(text))
+    return " ".join(text.split())[:PUBLIC_TEXT_MAX]
+
+
+def denial_line(entry):
+    if entry["kind"] == "rephrase":
+        return "%s: rephrase (%s) of a refused Bash call: %s %s%s" % (
+            entry["role"], entry.get("form"), entry["tool"], public_text(entry["command"]),
+            " (blocked)" if entry.get("blocked") else "")
+    what = "harness refusal" if entry["kind"] == "block" else "permission denial"
+    return "%s: %s of %s: %s: %s" % (entry["role"], what, entry["tool"], public_text(entry["command"]),
+                                     public_text(entry["reason"]))
+
+
+def denial_lines(denials):
+    if not denials or not denials["entries"]:
+        return ["none recorded"]
+    lines = []
+    for key, label in DENIAL_LABELS:
+        roles = ", ".join("%s %d" % (role, counts[key]) for role, counts in sorted(denials["by_role"].items())
+                          if counts.get(key))
+        blocked = " (%d blocked)" % denials["rephrases_blocked"] if key == "rephrases" and denials[
+            "rephrases_blocked"] else ""
+        lines.append("%s: %d%s%s" % (label, denials[key], blocked, "; by role: " + roles if roles else ""))
+    entries = denials["entries"]
+    lines += [denial_line(entry) for entry in entries[:RECEIPT_DENIALS_SHOWN]]
+    if len(entries) > RECEIPT_DENIALS_SHOWN:
+        lines.append("... %d more: harness.py report" % (len(entries) - RECEIPT_DENIALS_SHOWN))
+    return lines
+
+
 def receipt_text(d):
     lines = ["Receipt: Task %s: %s" % (d["task"], d["title"]), "",
              "OBJECTIVE", "  %s" % (d["objective"] or "(the spec has no Context section)"), "",
@@ -12887,6 +13398,8 @@ def receipt_text(d):
     sections = (("VERIFIED (judge pass %s on spec %s and code %s, re-checked by the harness)"
                  % (d["judged_at"], d["judged_on"]["spec"][:12], (d["judged_on"]["code"] or "?")[:12]), d["verified"]),
                 ("NOT VERIFIED", d["not_verified"] or ["nothing outside the acceptance criteria"]),
+                ("DENIALS AND REFUSALS (what this task's agents were refused, and rephrasings, from this checkout's "
+                 "event log)", denial_lines(d.get("denials"))),
                 ("SANDBOX (where the judge pass was recorded)", sandbox_lines(d["sandbox"], d["change_class"],
                                                                               d["sandbox_required"])),
                 ("COST (the runner's agent sessions for this task)", cost_lines(d.get("cost"))),
@@ -14007,6 +14520,7 @@ HOOKS = {
     "grill-stop": lambda data: record_verdict(data, "grill"),
     "judge-stop": lambda data: record_verdict(data, "judge"),
     "subagent-stop": hook_subagent_stop,
+    "denial-sweep": hook_denial_sweep,
     "tester-stop": record_tests,
     "debug-stop": record_debug,
     "review-stop": record_review,
@@ -14076,6 +14590,7 @@ def main(argv):
             data = normalize_hook(raw, HOOK_SOURCE)
             HOOK_CONTEXT.update(session=data.get("session_id"), agent=data.get("agent_type") or data.get("agent_id"))
             if argv[2] == "pre-tool-use":
+                HOOK_CALL.update(data)
                 from_input = str(raw.get("agent_type") or "").split(":")[-1] in PIPELINE_AGENTS
                 CAPTURING.update(hook=argv[2], raw=raw, role=data.get("harness_role"),
                                  role_from_env=bool(data.get("harness_role")) and not from_input)
@@ -14093,6 +14608,8 @@ def main(argv):
         return 0
     if len(argv) == 4 and argv[1:3] == ["hook", "agent-guard"]:
         raw = read_hook_input()
+        HOOK_CONTEXT.update(session=raw.get("session_id"), agent=raw.get("agent_type") or raw.get("agent_id"))
+        HOOK_CALL.update(raw, harness_role=argv[3])
         CAPTURING.update(hook="agent-guard", raw=raw, role=argv[3], role_from_env=False)
         hook_agent_guard(raw, argv[3])
         return 0

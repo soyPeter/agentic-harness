@@ -63,11 +63,18 @@ class PluginPackaging(unittest.TestCase):
             with self.subTest(role=role):
                 commands = commands_claude_runs("SubagentStop", "agentic-harness:" + role)
 
-                self.assertEqual(commands, ['python3 -I "${CLAUDE_PLUGIN_ROOT}/plugin/launcher.py" hook subagent-stop'])
+                self.assertEqual(commands, ['python3 -I "${CLAUDE_PLUGIN_ROOT}/plugin/launcher.py" hook subagent-stop',
+                                            'python3 -I "${CLAUDE_PLUGIN_ROOT}/plugin/launcher.py" hook denial-sweep'])
 
-    def test_claude_records_no_other_agent(self):
-        self.assertEqual(commands_claude_runs("SubagentStop", "agentic-harness:implementer"), [])
-        self.assertEqual(commands_claude_runs("SubagentStop", "other-plugin:judge"), [])
+    def test_claude_only_sweeps_the_denials_of_other_agents(self):
+        sweep = ['python3 -I "${CLAUDE_PLUGIN_ROOT}/plugin/launcher.py" hook denial-sweep']
+
+        self.assertEqual(commands_claude_runs("SubagentStop", "agentic-harness:implementer"), sweep)
+        self.assertEqual(commands_claude_runs("SubagentStop", "other-plugin:judge"), sweep)
+
+    def test_claude_reports_every_permission_denial(self):
+        self.assertEqual(commands_claude_runs("PermissionDenied", "Read"),
+                         ['python3 -I "${CLAUDE_PLUGIN_ROOT}/plugin/launcher.py" hook permission-denied'])
 
     def test_opencode_package_reaches_launcher_in_a_thin_project(self):
         with tempfile.TemporaryDirectory() as temp:
