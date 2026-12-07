@@ -102,14 +102,41 @@ class Project:
                                 cwd=self.root, env=environment(), capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
-    def judge_pass(self):
+    def hook(self, name, data):
         result = subprocess.run(
-            ["python3", "-B", str(self.root / "scripts/harness/lib/harness.py"), "hook", "judge-stop"],
+            ["python3", "-B", str(self.root / "scripts/harness/lib/harness.py"), "hook", name],
             cwd=self.root, capture_output=True, text=True, env=environment(CLAUDE_PROJECT_DIR=str(self.root)),
-            input=json.dumps({"agent_type": "judge",
-                              "last_assistant_message": "Done.\n\n```json\n%s\n```" % json.dumps(JUDGE_PASS)}))
-        if "task 1.1: PASS" not in result.stdout:
-            raise AssertionError("the judge pass was not recorded: %s%s" % (result.stdout, result.stderr))
+            input=json.dumps(data))
+        return result.returncode, result.stdout + result.stderr
+
+    def judge_stop(self):
+        return self.hook("judge-stop", {"agent_type": "judge", "last_assistant_message":
+                                        "Done.\n\n```json\n%s\n```" % json.dumps(JUDGE_PASS)})[1]
+
+    def judge_pass(self):
+        out = self.judge_stop()
+        if "task 1.1: PASS" not in out:
+            raise AssertionError("the judge pass was not recorded: %s" % out)
+
+    def review_stop(self, lens):
+        report = {"lens": lens, "task": TASK, "verdict": "pass", "findings": [], "summary": "s"}
+        return self.hook("review-stop", {"agent_type": "reviewer", "last_assistant_message":
+                                         "Done.\n\n```json\n" + json.dumps(report) + "\n```"})[1]
+
+    def pre_tool_use(self, tool, tool_input):
+        return self.hook("pre-tool-use", {"tool_name": tool, "tool_input": tool_input, "cwd": str(self.root)})
+
+    def finish_line(self):
+        """Mark task 1.1 done by plain file I/O, as a finish made outside the hooks would."""
+        tasks = self.root / "backbone/3-TASKS.md"
+        text = tasks.read_text(encoding="utf-8")
+        tasks.write_text(text.replace("- [WIP] **Task 1.1", "- [x] **Task 1.1"), encoding="utf-8")
+
+    def commit_checked(self, message):
+        """git commit with the pre-commit hook verifying the staged state against the recorded passes."""
+        result = subprocess.run(["git", "commit", "-qm", message], cwd=self.root, capture_output=True, text=True,
+                                env=environment(HARNESS_VERIFY="block", HARNESS_SPEC_GATE="off"))
+        return result.returncode, result.stdout + result.stderr
 
     def judge_pass_current(self):
         """Whether the coordinator's state calls the judge pass current, i.e. on the code as it is now."""
@@ -204,6 +231,106 @@ class WhatCounts(unittest.TestCase):
         self.project.write("build/bundle.js", "rebuilt\n")
 
         self.assertFalse(self.project.judge_pass_current())
+
+
+class UntrackedFiles(unittest.TestCase):
+    """A file git neither tracks nor ignores counts in the code fingerprint, but a commit holds only what is staged, so
+    a pass over it could never match the commit, as a Finder .DS_Store showed in the docs pilot."""
+
+    def setUp(self):
+        self.project = new_project(self)
+        # GIT_CONFIG_GLOBAL leaves git's default excludes file (~/.config/git/ignore) in force, and on a Mac it
+        # often ignores .DS_Store.
+        self.project.git("config", "core.excludesFile", os.devnull)
+        self.project.write("src/app.py", "VALUE = 1\n")
+        self.project.git("add", "src/app.py")
+
+    def test_a_judge_pass_over_a_stray_file_is_not_recorded_and_names_it(self):
+        self.project.write(".DS_Store", "finder\n")
+
+        out = self.project.judge_stop()
+
+        self.assertIn("untracked files outside backbone/: .DS_Store", out)
+        self.assertFalse((self.project.root / "backbone/.verdicts/1.1.judge.json").exists())
+
+    def test_a_review_pass_over_a_stray_file_is_not_recorded_and_names_it(self):
+        self.project.judge_pass()
+        self.project.write(".DS_Store", "finder\n")
+
+        out = self.project.review_stop("correctness")
+
+        self.assertIn("untracked files outside backbone/: .DS_Store", out)
+        self.assertFalse((self.project.root / "backbone/.verdicts/1.1.review.json").exists())
+
+    def test_staging_the_tasks_new_file_lets_the_judge_pass_be_recorded(self):
+        self.project.write("src/new.py", "VALUE = 2\n")
+        self.assertIn("untracked files outside backbone/: src/new.py", self.project.judge_stop())
+
+        self.project.git("add", "src/new.py")
+
+        self.project.judge_pass()
+
+    def test_starting_the_judge_or_a_reviewer_over_a_stray_file_is_refused_until_it_is_gone(self):
+        stray = self.project.write(".DS_Store", "finder\n")
+        judge = {"subagent_type": "agentic-harness:judge", "description": "judge", "prompt": "Judge task 1.1."}
+        reviewer = dict(judge, subagent_type="agentic-harness:reviewer")
+
+        judge_code, judge_out = self.project.pre_tool_use("Agent", judge)
+        reviewer_code, reviewer_out = self.project.pre_tool_use("Agent", reviewer)
+        stray.unlink()
+        after_code, after_out = self.project.pre_tool_use("Agent", judge)
+
+        self.assertEqual(judge_code, 2, judge_out)
+        self.assertIn(".DS_Store", judge_out)
+        self.assertEqual(reviewer_code, 2, reviewer_out)
+        self.assertIn(".DS_Store", reviewer_out)
+        self.assertEqual(after_code, 0, after_out)
+
+    def test_a_stray_file_that_appears_after_the_judge_pass_does_not_block_the_commit(self):
+        self.project.judge_pass()
+        self.project.write(".DS_Store", "finder\n")
+        self.project.finish_line()
+        self.project.git("add", "backbone", "src/app.py")
+
+        code, out = self.project.commit_checked("feat: task 1.1")
+
+        self.assertEqual(code, 0, out)
+
+    def test_a_code_change_after_the_judge_pass_is_still_refused_at_commit(self):
+        self.project.judge_pass()
+        self.project.write("src/app.py", "VALUE = 2\n")
+        self.project.finish_line()
+        self.project.git("add", "-A")
+
+        code, out = self.project.commit_checked("feat: task 1.1")
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("The committed code differs from the code the judge passed", out)
+
+    def test_a_file_the_excludes_file_ignores_blocks_neither_the_pass_nor_the_commit(self):
+        excludes = self.project.root.parent / "excludes"
+        excludes.write_text(".DS_Store\n", encoding="utf-8")
+        self.project.git("config", "core.excludesFile", str(excludes))
+        self.project.write(".DS_Store", "finder\n")
+        self.project.judge_pass()
+        self.project.finish_line()
+        self.project.git("add", "-A")
+
+        code, out = self.project.commit_checked("feat: task 1.1")
+
+        self.assertEqual(code, 0, out)
+
+    def test_finish_names_a_stray_that_made_the_pass_stale_and_deleting_it_restores_the_pass(self):
+        self.project.judge_pass()
+        stray = self.project.write(".DS_Store", "finder\n")
+
+        code, out = self.project.harness("finish", TASK)
+        stray.unlink()
+
+        self.assertEqual(code, 1, out)
+        self.assertIn(STALE, out)
+        self.assertIn(".DS_Store", out)
+        self.assertTrue(self.project.judge_pass_current())
 
 
 if __name__ == "__main__":

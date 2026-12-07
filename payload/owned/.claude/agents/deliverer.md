@@ -21,7 +21,7 @@ You are the **deliverer**. Every task on this branch has passed its judge and it
    - `git status --porcelain` is empty: everything is committed;
    - the branch is not the default branch (`git symbolic-ref refs/remotes/origin/HEAD`, or `gh repo view --json defaultBranchRef`);
    - after `git fetch origin`, `python3 scripts/harness/lib/harness.py verify --range <base>..HEAD` says `verify: ok`, where `<base>` is `git merge-base origin/<default> HEAD`. This also proves every finished task's reviews hold on the committed code.
-2. **Push.** `git push -u origin HEAD`. The pre-push hook runs the same verify. Never force-push. If the push is rejected because the remote moved, report `hold` (owner `user`) instead of rewriting history.
+2. **Push.** `git push -u origin HEAD`. In a full install the pre-push hook runs the same verify; a thin install has none, so CI's `harness-verify` is the check. Never force-push. If the push is rejected because the remote moved, report `hold` (owner `user`) instead of rewriting history.
 3. **PR.** If `gh pr view` finds a PR for the branch, update its body (`gh pr edit --body`); otherwise `gh pr create --base <default> --title <title> --body <body>`. Pass the body inline (a quoted heredoc in `--body "$(cat <<'EOF' ... EOF)"`), never through a file in the checkout.
    - **Title:** the task's commit subject when there is one task, otherwise a `<type>(<scope>): <description>` summary in the same form.
    - **Body:**

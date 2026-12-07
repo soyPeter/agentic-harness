@@ -3735,6 +3735,23 @@ def code_fingerprint(include_backbone=False):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def untracked_code():
+    """Files outside backbone/ that git neither tracks nor ignores. The code fingerprint counts them, but a commit
+    holds only what is staged, so a pass recorded over one can't match the commit."""
+    names = git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+    return [name for name in names if name and not name.startswith("backbone/")]
+
+
+def first_names(names):
+    return ", ".join(names[:10]) + (" and %d more" % (len(names) - 10) if len(names) > 10 else "")
+
+
+def untracked_refusal(names):
+    return ("untracked files outside backbone/: %s. A pass covers every file in the checkout, but a commit holds only "
+            "what is staged, so it would not be the code that passed. Stage each one the task needs (git add <path>); "
+            "delete the others, or ignore them (.gitignore, or the user's global excludes file)" % first_names(names))
+
+
 def computed_once(compute):
     """compute, memoized: the first call runs it, later calls return its value. Hashing the working tree costs
     seconds on a large checkout, so a command that checks many tasks shares one fingerprint."""
@@ -3929,6 +3946,13 @@ def record_verdict(data, kind):
     else:
         report.pop("test_run", None)   # only the harness may supply this evidence
         verdict, reasons = effective_judge(task, report)
+        if verdict == "pass" and conf()["HARNESS_JUDGE_GATE"] != "off":
+            untracked = untracked_code()
+            if untracked:
+                log_event("verdict-refused", agent=agent_name, task=task, untracked=untracked[:10])
+                emit({"systemMessage": "harness: the judge's pass for task %s was not recorded: %s. Then run the "
+                                       "judge again." % (task, untracked_refusal(untracked))})
+                return
         fingerprint = code_fingerprint()
         if verdict == "pass":
             # The judge's "tests passed" is a claim; the harness runs the test command itself.
@@ -4899,8 +4923,13 @@ def judge_gate(before, after):
     problems = [p for p in (judge_problems(task, current, max_rounds) for task in finished) if p]
     if not problems:
         return None
-    return ("  - " + "\n  - ".join(problems) +
-            "\n    To abandon a task instead, change its line back to '- [ ]' without rewording it.")
+    text = "  - " + "\n  - ".join(problems)
+    untracked = untracked_code() if any("The code changed after" in p for p in problems) else []
+    if untracked:
+        text += ("\n    Untracked now: %s. A pass is never recorded over an untracked file, so deleting or ignoring the "
+                 "ones the task doesn't need can make it current again; stage the ones it needs and run the judge "
+                 "again." % first_names(untracked))
+    return text + "\n    To abandon a task instead, change its line back to '- [ ]' without rewording it."
 
 
 def spec_guard(before, after):
@@ -7805,6 +7834,7 @@ def hook_pre_tool_use(data):
             command_started(data)
         return
     if tool not in FILE_TOOLS:
+        dispatch_gate(tool, tool_input)
         tool_gate(data, tool, tool_input)
         return
     if not tool_input.get("file_path"):
@@ -7931,6 +7961,19 @@ def contract_paths(contract, tool_input):
         value = tool_input.get(field)
         paths.extend(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v)
     return paths
+
+
+def dispatch_gate(tool, tool_input):
+    """Starting the judge or a reviewer over untracked files would only get its pass refused when it is recorded."""
+    if tool not in ("Agent", "Task", "task") or conf()["HARNESS_JUDGE_GATE"] == "off":
+        return
+    role = str(tool_input.get("subagent_type") or "").split(":")[-1]
+    if role not in ("judge", "reviewer"):
+        return
+    reads_state("starting the judge or a reviewer reads the untracked files in the checkout")
+    untracked = untracked_code()
+    if untracked:
+        deny("Harness blocked starting the %s: %s. Then start it again." % (role, untracked_refusal(untracked)))
 
 
 def tool_gate(data, tool, tool_input):
@@ -13762,6 +13805,13 @@ def record_review(data):
         return
     findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
     verdict = "fail" if any(f.get("severity") == "must-fix" for f in findings) else "pass"
+    if verdict == "pass" and conf()["HARNESS_JUDGE_GATE"] != "off":
+        untracked = untracked_code()
+        if untracked:
+            log_event("verdict-refused", agent="reviewer", lens=lens, task=task, untracked=untracked[:10])
+            emit({"systemMessage": "harness: the %s review's pass for task %s was not recorded: %s. Then run the %s "
+                                   "review again." % (lens, task, untracked_refusal(untracked), lens)})
+            return
     history = verdict_history(task, "review")
     history.append({"lens": lens, "verdict": verdict, "claimed": report.get("verdict"),
                     "fingerprint": code_fingerprint(), "spec": spec_fingerprint(task), "findings": findings,
