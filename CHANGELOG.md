@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Docs: a thin install has no pre-push hook.** `backbone/HOOKS.md`, `AGENTS.md` and the deliverer said every push
+  runs `verify` locally; in thin mode only the pre-commit shim is installed (ADR-001, `docs/install.md`), so CI's
+  `harness-verify` is the push check. They now say the pre-push hook is a full install's. Found in the supervised docs
+  pilot. No behaviour changed. `tests/test-thin-install.py` checks that `init --thin` and `pin` install only the
+  pre-commit hook, and that every line of these docs that mentions a pre-push check names a full install.
 - **A judge or review pass is no longer recorded over an untracked file.** In the docs pilot an untracked Finder
   `.DS_Store` was in the code fingerprint the judge and the reviewers recorded, but not in the commit, so the commit
   was refused after every gate had passed, and only a full re-judge fixed it. The judge's and reviewers' recorders now
