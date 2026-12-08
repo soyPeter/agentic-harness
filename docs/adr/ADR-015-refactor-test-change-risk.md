@@ -45,3 +45,21 @@ This ADR is a proposal for a policy refinement; neither the plan nor this draft 
   and the receipt reason. Reuse configured path matching rather than introducing another test registry.
 - Roll back the risk branch and documentation through review if needed; no stored-state migration is required.
 - Tests-as-data formats, mutation testing and oracle validation remain outside this bounded change.
+
+## Implementation note (2026-12-08)
+- **Decision.** Pedro was asked "Accept ADR-015, so a refactor that edits tests needs your approval?" and answered
+  "Accept, all test paths" on 8 Dec 2026, on Dev's item about the open harness plans. So the rule covers both
+  `HARNESS_TEST_PATHS` and `HARNESS_ACCEPTANCE_PATHS`.
+- **WP1 baseline.** Read at `origin/main` `705a678`. This repository's history has no task with
+  `Change-Class: refactor`: no ref holds a `backbone/specs/` file, and none of its 123 pull requests carries a
+  `class:refactor` label. So 0 of 0 refactor tasks touched tests. The Triple pilot was not counted.
+- **What was built is narrower than "any changed test path".** The rule counts a test file that the base commit
+  already had and the change modified, deleted or moved. A test file the change adds does not count. The judge gate
+  requires every acceptance criterion id to appear in a test file, so every task adds or edits one, and the literal
+  rule would refuse every policy-approved refactor at finish. The narrowing was decided during implementation. It is
+  Pedro's to confirm when he merges the pull request.
+- **Where it applies.** At `approve`, for what the working tree already changes since `HEAD`. At finish, for the
+  change since the approval's base commit. On the receipt, which lists the reason and suggests `risk:elevated`. The
+  gates don't hold back a refactor the user approved; its receipt still lists the reason.
+- **Not done.** The diagram `docs/sdlc/3-change-class.svg` and its source still describe only the docs rule in their
+  footnote.

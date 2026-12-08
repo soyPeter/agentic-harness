@@ -93,6 +93,16 @@
   now say that 0.32.0 implemented them (#101); ADR-011 and ADR-017 stay Proposed. The README's Signals bullet says an
   issue-tracker ticket instead of naming one, and its documentation table no longer lists the `triple` pack; the pack
   and its page are unchanged. No behaviour changed.
+- **A refactor that changes an existing test is no longer low-risk (ADR-015).** A `Change-Class: refactor` change
+  that modifies, deletes or moves a test file the base commit already had is not low-risk. Its reason reads
+  `Change-Class refactor doesn't cover a change to tests: <files>`. A test file is a path matching
+  `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`. `approve` escalates a refactor whose working tree already
+  changes such a test since `HEAD`, the judge gate refuses to finish a policy-approved one that does, and the
+  receipt lists the reason and suggests `risk:elevated`. A test file the change adds doesn't count, because every
+  task names its acceptance criterion ids in a test file. While `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`
+  is not a valid regex, every changed file the base had counts as a test. `docs`, `feature` and `schema` work
+  behaves as before, and so does a refactor the user approved. New cases in `tests/test-change-class.py`
+  (`DiffRisk`, `Moves` and a property in `ChangeProperties`).
 
 ## 0.32.0 (2026-11-27)
 

@@ -2,7 +2,7 @@
 
   class      approve by policy (autonomous)   light lane (the user's mark)   a diff that contradicts it
   docs       when nothing is risky            when the light rules pass      anything but documentation
-  refactor   when nothing is risky            when the light rules pass      sensitive paths (as for any class)
+  refactor   when nothing is risky            when the light rules pass      a test the base had, or a sensitive path
   feature    never: the user approves it      when the light rules pass      -
   schema     never: the user approves it      never                          -
 
@@ -11,6 +11,8 @@ only where the grill fingerprint reads, so it can't change after the griller and
 a code block is an example. The Approval section starts at the first '## Approval' heading outside comments and code
 blocks, for the fingerprint, the freeze, the class, the risk checks and approval alike, and a heading inside either
 makes the spec invalid. Documentation is a file with a documentation extension, and a move counts as both paths.
+A test is a file matching HARNESS_TEST_PATHS or HARNESS_ACCEPTANCE_PATHS; one the change adds doesn't count, and a
+sensitive path is a risk for any class.
 The property checks need hypothesis (pip install -r tests/requirements.txt) and are skipped without it.
 """
 import itertools
@@ -36,6 +38,7 @@ CHANGES = {   # contents name the task, so every task changes the files again
     "docs": {"README.md": "# Readme for {task}\n", "docs/guide.md": "# Guide for {task}\n"},
     "code": {"src/app.py": "TASK = '{task}'\n"},
     "migration": {"db/migrations/001_init.sql": "-- {task}\nCREATE TABLE t (id int);\n"},
+    "tests": {"tests/test_app.py": "def test_app():\n    assert '{task}'\n"},
 }
 SPEC = """# Spec {task}: Item
 
@@ -69,6 +72,7 @@ Tech requirements:
 """
 APPROVAL = "Approved-by: Ana (2026-11-06)\n"
 MISMATCH = "Change-Class docs doesn't cover a change to files that aren't documentation: %s"
+TESTS_MISMATCH = "Change-Class refactor doesn't cover a change to tests: %s"
 HIDDEN_HEADING = "'## Approval' heading inside or next to an HTML comment"
 FENCED_HEADING = "'## Approval' heading inside a fenced code block"
 LAYOUTS = (   # what a spec may put above its Change-Class line, and the problem that makes the spec invalid
@@ -426,14 +430,21 @@ class DiffRisk(unittest.TestCase):
         (None,         "code",       False),
     )
 
+    AUTO = {"HARNESS_AUTONOMY": "autonomous"}
+    BASE_TEST = {"tests/test_app.py": "def test_app():\n    assert True\n"}
+    AC_TEST = {"tests/test_ac.py": "def test_ac():  # AC-{task}-1\n    pass\n"}
+
     def setUp(self):
         self.project = new_project(self)
 
-    def receipt(self, task, change_class, files, **settings):
-        """The receipt of a judged task whose change is files, measured from the commit before them."""
+    def receipt(self, task, change_class, files, before=None, **settings):
+        """The receipt of a judged task whose change is files, measured from the commit before them, which holds the
+        files in before."""
         self.project.add_task(task, declared(change_class))
         self.project.write("tests/test_ac_%s.py" % task.replace(".", "_"),
                            "def test_ac():  # AC-%s-1\n    pass\n" % task)
+        for name, text in (before or {}).items():
+            self.project.write(name, text)
         base = self.project.commit("docs: spec for task %s" % task)
         self.project.set_marker(task, " ", "WIP")
         for name, text in files.items():
@@ -517,6 +528,139 @@ class DiffRisk(unittest.TestCase):
         self.project.judge_pass("7.1")
         code, out = self.project.harness("finish", "7.1", **auto)
         self.assertEqual(code, 0, out)
+
+    def test_a_refactor_that_adds_a_test_file_stays_low_risk(self):
+        receipt = self.receipt("6.1", "refactor", dict(CHANGES["code"], **CHANGES["tests"]))
+
+        self.assertEqual(receipt["risks"], [])
+        self.assertEqual(receipt["suggested_labels"], ["risk:low", "class:refactor"])
+
+    def test_a_refactor_that_edits_a_test_the_base_had_is_a_risk(self):
+        receipt = self.receipt("6.1", "refactor", CHANGES["tests"], before=self.BASE_TEST)
+
+        self.assertEqual(receipt["risks"], [TESTS_MISMATCH % "tests/test_app.py"])
+        self.assertEqual(receipt["suggested_labels"], ["risk:elevated", "class:refactor"])
+
+    def test_a_refactor_that_deletes_a_test_the_base_had_is_a_risk(self):
+        self.project.add_task("6.1", declared("refactor"))
+        self.project.write("tests/test_app.py", self.BASE_TEST["tests/test_app.py"])
+        self.project.write("tests/test_ac.py", "def test_ac():  # AC-6.1-1\n    pass\n")
+        self.project.set_marker("6.1", " ", "WIP")
+        base = self.project.commit("chore: before task 6.1")
+        self.project.git("rm", "-q", "tests/test_app.py")
+
+        risks = self.project.receipt_risks("6.1", base)
+
+        self.assertEqual(risks, [TESTS_MISMATCH % "tests/test_app.py"])
+
+    def test_a_changed_test_leaves_docs_and_feature_as_they_were(self):
+        cases = (("docs", [MISMATCH % "tests/test_app.py"]),
+                 ("feature", ["Change-Class feature: the user approves it, not policy"]))
+        for n, (change_class, risks) in enumerate(cases, 1):
+            with self.subTest(change_class=change_class):
+                receipt = self.receipt("6.%d" % n, change_class, CHANGES["tests"], before=self.BASE_TEST)
+
+                self.assertEqual(receipt["risks"], risks)
+
+    def test_an_acceptance_test_the_base_had_counts_as_a_test(self):
+        feature = "acceptance/checkout.feature"
+
+        receipt = self.receipt("6.1", "refactor", {feature: "Feature: checkout for {task}\n"},
+                               before={feature: "Feature: checkout\n"})
+
+        self.assertEqual(receipt["risks"], [TESTS_MISMATCH % feature])
+
+    def test_the_user_says_where_tests_live(self):
+        check = "checks/app_check.py"
+        before, after = {check: "CHECKED = None\n"}, {check: "CHECKED = '{task}'\n"}
+
+        default = self.receipt("6.1", "refactor", after, before=before)
+        configured = self.receipt("6.2", "refactor", after, before=before, HARNESS_TEST_PATHS="(^|/)checks/")
+
+        self.assertEqual(default["risks"], [])
+        self.assertEqual(configured["risks"], [TESTS_MISMATCH % check])
+
+    def test_a_broken_test_regex_counts_every_file_the_base_had_as_a_test(self):
+        receipt = self.receipt("6.1", "refactor", CHANGES["code"], before={"src/app.py": "TASK = None\n"},
+                               HARNESS_ACCEPTANCE_PATHS="(")
+
+        self.assertEqual(receipt["risks"], [TESTS_MISMATCH % "src/app.py"])
+        self.assertIn("HARNESS_ACCEPTANCE_PATHS is not a valid regex",
+                      self.project.harness("doctor", HARNESS_ACCEPTANCE_PATHS="(")[1])
+
+    def grilled(self, task, change_class):
+        """A task with a griller pass, whose spec is committed together with a test."""
+        self.project.add_task(task, declared(change_class))
+        self.project.write("tests/test_app.py", self.BASE_TEST["tests/test_app.py"])
+        self.project.commit("docs: spec for task %s" % task)
+        self.project.grill_pass(task)
+
+    def change(self, task, files):
+        for name, text in files.items():
+            self.project.write(name, text.format(task=task))
+            self.project.git("add", "--", name)
+
+    def judged_refactor(self, task, files):
+        """A refactor that policy approved, started, with files as its change and a judge pass on it."""
+        self.grilled(task, "refactor")
+        self.assertEqual(self.project.harness("approve", task, **self.AUTO)[0], 0)
+        self.assertEqual(self.project.harness("start", task, **self.AUTO)[0], 0)
+        self.change(task, files)
+        self.project.judge_pass(task)
+
+    def test_a_policy_approved_refactor_that_adds_its_test_file_finishes(self):
+        self.judged_refactor("7.1", dict(CHANGES["code"], **self.AC_TEST))
+
+        code, out = self.project.harness("finish", "7.1", **self.AUTO)
+
+        self.assertEqual(code, 0, out)
+
+    def test_a_policy_approved_refactor_that_edits_a_test_the_base_had_cannot_finish(self):
+        self.judged_refactor("7.1", dict(CHANGES["code"], **self.AC_TEST, **CHANGES["tests"]))
+
+        code, out = self.project.harness("finish", "7.1", **self.AUTO)
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("approved by policy as low-risk, but " + TESTS_MISMATCH % "tests/test_app.py", out)
+
+    def test_a_refactor_that_edits_a_test_the_base_had_finishes_once_the_user_approves_it(self):
+        self.judged_refactor("7.1", dict(CHANGES["code"], **self.AC_TEST, **CHANGES["tests"]))
+        spec = "backbone/specs/7.1.md"
+        self.project.write(spec, self.project.read(spec).split("Approved-by: policy:")[0] + APPROVAL)
+
+        code, out = self.project.harness("finish", "7.1", **self.AUTO)
+
+        self.assertEqual(code, 0, out)
+
+    def test_policy_does_not_approve_a_refactor_whose_working_tree_edits_a_test_the_base_had(self):
+        self.grilled("7.1", "refactor")
+        self.project.write("tests/test_app.py", "def test_app():\n    assert False\n")
+
+        code, out = self.project.harness("approve", "7.1", **self.AUTO)
+
+        self.assertEqual(code, 1, out)
+        self.assertIn(TESTS_MISMATCH % "tests/test_app.py", out)
+        self.assertIn(TESTS_MISMATCH % "tests/test_app.py", self.project.read("backbone/escalations.md"))
+        self.assertNotIn("Approved-by:", self.project.read("backbone/specs/7.1.md").split("## Approval")[1])
+        self.assertIn("BLOCKED: approval", self.project.task_line("7.1"))
+
+    def test_policy_approves_a_refactor_whose_working_tree_adds_a_test_file(self):
+        self.grilled("7.1", "refactor")
+        self.change("7.1", dict(CHANGES["code"], **self.AC_TEST))
+
+        code, out = self.project.harness("approve", "7.1", **self.AUTO)
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("Approved-by: policy:low-risk", self.project.read("backbone/specs/7.1.md"))
+
+    def test_policy_approves_a_docs_spec_whatever_the_working_tree_changes(self):
+        self.grilled("7.1", "docs")
+        self.change("7.1", CHANGES["tests"])
+
+        code, out = self.project.harness("approve", "7.1", **self.AUTO)
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("Approved-by: policy:low-risk", self.project.read("backbone/specs/7.1.md"))
 
 
 class WhatWasPassed(unittest.TestCase):
@@ -930,6 +1074,8 @@ class Moves(unittest.TestCase):
         ("refactor",   "src/auth/session.py",  "src/session.py",  ["the change touches sensitive paths: src/auth/session.py"]),
         ("docs",       "docs/old.md",          "docs/new.md",     []),
         ("refactor",   "src/old.py",           "src/new.py",      []),
+        ("refactor",   "tests/test_old.py",    "tests/test_new.py",  [TESTS_MISMATCH % "tests/test_old.py"]),
+        ("refactor",   "tests/test_old.py",    "src/old_check.py",   [TESTS_MISMATCH % "tests/test_old.py"]),
     )
     GATED = (   # a commit moves          to                             verify --range says
         (".claude/agents/judge.md",  "docs/judge.md",               "the harness itself changes (.claude/agents/judge.md"),
@@ -1276,6 +1422,26 @@ class ChangeProperties(unittest.TestCase):
             self.project.set_marker(task, "WIP", "x")
 
             self.assertEqual(staged, unstaged)
+
+        @settings(max_examples=examples(10), deadline=None)
+        @given(folder=st.sampled_from(("tests", "test", "src/tests", "spec", "acceptance", "pkg/__tests__")),
+               name=st.sampled_from(("cart.py", "cart_test.go", "cart.feature")))
+        @example(folder="acceptance", name="cart.feature")
+        def test_a_refactor_reports_a_changed_test_exactly_when_the_base_had_it(self, folder, name):
+            n = next(self.ids)
+            task, folder = "23.%d" % n, "case%d/%s" % (n, folder)
+            existing, added = "%s/existing_%s" % (folder, name), "%s/added_%s" % (folder, name)
+            self.project.add_task(task, declared("refactor"))
+            self.project.write(existing, "Before task %s.\n" % task)
+            self.project.write("tests/test_ac_%d.py" % n, "def test_ac():  # AC-%s-1\n    pass\n" % task)
+            self.project.set_marker(task, " ", "WIP")
+            base = self.project.commit("chore: before task %s" % task)
+
+            risks = self.project.receipt_risks(task, base, {existing: "Changed by the refactor.\n",
+                                                            added: "Added by the refactor.\n"})
+            self.project.set_marker(task, "WIP", "x")
+
+            self.assertEqual(risks, [TESTS_MISMATCH % existing])
 
 
 if __name__ == "__main__":

@@ -287,7 +287,7 @@ COMMENT_REASON = ("the spec has an HTML comment a reader may not end where the g
 USER_APPROVED_CLASSES = ("feature", "schema")
 CLASS_GATES = {
     "docs": "policy may approve it when nothing is risky; a change to anything but documentation is a risk",
-    "refactor": "policy may approve it when nothing is risky",
+    "refactor": "policy may approve it when nothing is risky; a change to a test that was already there is a risk",
     "feature": "the user approves it, never policy",
     "schema": "the user approves it, never policy; it never takes the light lane",
 }
@@ -4072,7 +4072,8 @@ def risk_reasons(task, base=None):
     """Why a task is not low-risk (empty list = low risk). With base, the diff since then is assessed too."""
     text = read(spec_path(task))
     changed = changed_files(base) if base is not None else None
-    return class_risks(text) + content_risks(text, changed) + class_mismatch(text, changed or []) + source_risks(text)
+    return (class_risks(text) + content_risks(text, changed) + class_mismatch(text, changed or [], base)
+            + source_risks(text))
 
 
 def source_risks(text):
@@ -4094,8 +4095,21 @@ def class_risks(text):
     return ["%s: the user approves it, not policy" % why]
 
 
-def class_mismatch(text, changed):
-    """The changed files a docs Change-Class can't describe: anything that isn't documentation (HARNESS_DOC_PATHS)."""
+def class_mismatch(text, changed, base=None):
+    """The changed files the spec's Change-Class can't describe. For docs: anything that isn't documentation
+    (HARNESS_DOC_PATHS). For refactor: a test (HARNESS_TEST_PATHS or HARNESS_ACCEPTANCE_PATHS) that commit base already
+    had and the change modified, deleted or moved. A test the change adds doesn't count: every task names its AC ids
+    in a test file, so every task adds or edits one."""
+    if change_class(text)[0] == "refactor":
+        if not base:
+            return []
+        existed = set(diff_names("--diff-filter=a", base))
+        try:
+            tests = [re.compile(conf()[key]) for key in ("HARNESS_TEST_PATHS", "HARNESS_ACCEPTANCE_PATHS")]
+        except re.error:   # doctor reports it; a crash here would let a finishing edit through, so every file is a test
+            tests = None
+        touched = [n for n in changed if n in existed and (tests is None or any(t.search(n) for t in tests))]
+        return ["Change-Class refactor doesn't cover a change to tests: %s" % ", ".join(touched[:6])] if touched else []
     if change_class(text)[0] != "docs":
         return []
     try:
@@ -4328,14 +4342,18 @@ def approve_command(task):
               "(with its source in backbone/ or vault:<path>), grill again, then approve. Escalate what the "
               "sources cannot answer." % asked)
         return 1
+    base = git("rev-parse", "--verify", "-q", "HEAD").strip()[:12] or "none"
     reasons = risk_reasons(task)
+    # Of the diff rules, only a refactor's tests are read here: a test the working tree already changed would be
+    # approved now and refused at finish. The other rules wait for the task's own change.
+    if change_class(text)[0] == "refactor" and base != "none":
+        reasons += class_mismatch(text, changed_files(base), base)
     if reasons:
         escalate(task, "approval", "; ".join(reasons), "the user's review of %s and their Approved-by: line"
                  % spec_rel(task))
         print("approve: task %s is not low-risk (%s); escalated to the user in backbone/escalations.md. "
               "Continue with another task." % (task, "; ".join(reasons)))
         return 1
-    base = git("rev-parse", "--verify", "-q", "HEAD").strip()[:12] or "none"
     line = "Approved-by: policy:low-risk (%s; base %s; %s)" % (
         time.strftime("%Y-%m-%d"), base, "light lane" if light else "grill %s" % last.get("fingerprint", "")[:12])
     has_heading = approval_start(text) < len(text)

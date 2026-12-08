@@ -28,7 +28,7 @@ The deliverer already never merges; this ADR locks that as policy, not only as c
    | Class | Typical work | Light lane | Policy `approve` (autonomous) | Human `Approved-by` | Verify |
    |---|---|---|---|---|---|
    | `docs` | markdown, comments, non-runtime docs | allowed when light rules pass | allowed when `risk_reasons` empty | optional if policy approved | project checks that apply |
-   | `refactor` | rename/extract with no behaviour change | allowed when light rules pass and no `RISK_PATHS` | allowed only when low-risk | required if not policy-approved | full build/test + fingerprint |
+   | `refactor` | rename/extract with no behaviour change | allowed when light rules pass and no `RISK_PATHS` | allowed only when low-risk; a change to a test that was already there is not ([ADR-015](ADR-015-refactor-test-change-risk.md)) | required if not policy-approved, or when the change edits, deletes or moves an existing test | full build/test + fingerprint |
    | `feature` | new or changed REQ/AC | not for policy; light only if user marked and rules pass | **never** | **required** | full DEFINE→JUDGE→review |
    | `schema` | migrations, auth, secrets, payments, deploy/infra paths | **never** | **never** | **required** | full + security skill; escalate on doubt |
 
@@ -61,6 +61,7 @@ The deliverer already never merges; this ADR locks that as policy, not only as c
   (b) emit suggested `risk:*` labels from `receipt` for human PR triage; (c) eval/replay fixtures
   from `report` lift/candidates.
 - Follow-up status (2026-11-23): (a) and (b) are built and were released in 0.31.0; (c) is the amendment below.
+- Refactor and tests (2026-12-08): ADR-015 narrows the `refactor` row as the table now says; see its implementation note.
 - Seeded project ADR-001 ("Adopt the agentic harness") is unrelated numbering: product ADRs live
   under `docs/adr/` in this repository.
 
