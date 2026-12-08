@@ -105,6 +105,7 @@ no-merge-profile|the no-merge profile: every merge path, per profile in harness.
 task-budget|the per-task spend cap: the ledger across resumes, the proxy's refusal, cost on the receipt (ADR-008; properties need hypothesis)
 intake|intake: provenance, dedupe, the trusted-sender verdict, request text as data (ADR-008; properties need hypothesis)
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
+orca-assembly|orca --merge: the tests run on the combined code before a task reaches a base that moved (ADR-013)
 denials|refusals, permission denials and rephrasings: event log, transcript sweep, rephrase refusal, report, receipt
 delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
 agent-hooks|agents' own hooks record verdicts and keep write scopes
@@ -1833,7 +1834,7 @@ open(p, "w").write(s.replace(old, new))
 EOF
 out=$(HARNESS_ORCA_LAUNCH_WAIT=0 HARNESS_ORCA_BIN="$WORK/fake-orca.py" $OH orca --tasks 9.4,9.5 --parallel 2 --merge --wait-ms 10 2>&1; echo "exit=$?")
 contains "orca --merge: parallel tasks are both merged" "task 9.5: done; merged into" "$out"
-contains "the neighbouring task-line conflict was resolved" "resolved the backbone and harness conflicts" "$out"
+contains "the neighbouring task-line conflict was resolved" "integrated with the base; the tests pass" "$out"
 tasks=$(cat "$O/backbone/3-TASKS.md")
 contains "after the merges both parallel tasks are [x]" "- [x] **Task 9.4" "$tasks"
 contains "and the second one too" "- [x] **Task 9.5" "$tasks"

@@ -55,6 +55,19 @@
   create. Ignored files (`.gitignore`, `.git/info/exclude`, the global excludes file) never counted. Tests: a new
   `UntrackedFiles` class in `tests/test-code-fingerprint.py`; the fixtures that record a judge or review pass now stage
   the files they judge first.
+- **`orca --merge` runs the tests on the combined code before merging onto a base that moved.** The coordinator
+  tested a finished task together with the base only after a code conflict. A parallel task that merged cleanly onto a
+  base that had gained another task was never tested in combination, so two tasks that changed different files could
+  each be green and break the base together. Now, when the base has commits the task's branch lacks, the coordinator
+  merges the base into the branch in the task's worktree, commits that and runs `HARNESS_TEST_CMD` there. A green run
+  is merged, and the task's outcome says so. A red run escalates the task at once (kind `integration`) with the test
+  command, its exit code and the end of its output, and the base stays as it was. Nothing changes when the base did
+  not move: the branch is merged with no extra test run. The backbone conflicts of parallel tasks (`3-TASKS.md`, the
+  logs, harness-owned files, `escalations.md`) are now resolved in the task's worktree, no longer in the base checkout.
+  Pull-request delivery has no such check, so `backbone/HOOKS.md`, rule 9 of the Orca skill and ADR-013's
+  implementation note say to merge pull requests that touch the same module one at a time. This is option B of
+  `docs/research/2026-11-parallel-task-scope-and-assembly-plan.md`, accepted on 8 Dec 2026; option C (declared write
+  scope) is deferred. Tests: new `tests/test-orca-assembly.py`.
 - **An external sandbox backend for `run` (ADR-003 amendment, accepted 2026-12-06).** For machines where the
   runner can reach Docker only through a root-owned program.
   - **Setup.** Set `HARNESS_SANDBOX_BACKEND="external"`, `HARNESS_SANDBOX_START="on"` and the new user-only

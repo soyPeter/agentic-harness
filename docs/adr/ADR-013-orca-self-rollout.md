@@ -50,3 +50,16 @@ human-merged waves. Reconcile current enrollment and task evidence with the plan
   documentation work merely because its source repository also ships a harness payload.
 - Stop with the supported kill switch; close unwanted task PRs. Revert enrollment through a reviewed PR if needed,
   preserving plans, ADRs and evidence. This record changes neither runtime configuration nor the pin.
+
+## Implementation note (2026-12-08)
+- **Assembly check.** The [parallel-task plan](../research/2026-11-parallel-task-scope-and-assembly-plan.md) found
+  that `orca --merge` tested the combined code only after a code conflict, so two tasks that were each green could
+  break the base together. On 8 Dec 2026, on Dev's item about the open harness plans, Pedro was asked "Fix the Orca
+  merge gap: run the tests on the combined code before merging onto a moved base?" and answered "Fix it now". The
+  coordinator now merges the base into a finished task's branch in its worktree whenever the base gained commits the
+  branch lacks, and runs the test command there. Only a green run is merged into the base. A red run escalates the
+  task at once with the failing output. A base that did not move is merged as before.
+- **Wave pull requests.** This rollout delivers by pull request, where the coordinator's check does not run. When two
+  wave pull requests touch the same module, merge one, update the other with main and wait for its CI before merging
+  it. Requiring up-to-date branches, or a merge queue, makes the forge enforce that. The harness changes no forge
+  settings.
