@@ -93,6 +93,14 @@
   now say that 0.32.0 implemented them (#101); ADR-011 and ADR-017 stay Proposed. The README's Signals bullet says an
   issue-tracker ticket instead of naming one, and its documentation table no longer lists the `triple` pack; the pack
   and its page are unchanged. No behaviour changed.
+- **A redirection after `git switch` is no longer read as the branch.** The check that keeps an agent's git command
+  from rewriting the user's policy files (`tools.conf`, `admissions.conf`, `harness.conf`, the lock, `escalations.md`;
+  ADR-006) read the `1` of `2>&1` as one of git's operands. `git switch <branch> 2>&1` and
+  `git switch -c <new> origin/main 2>&1` were refused as rewriting `backbone/tools.conf`, `backbone/harness.conf` and
+  `backbone/.harness-lock.json` although no file differed (seen on 24 and 28 November and 7 December, in 0.32.0). The
+  check now reads redirections apart from git's operands, for every git command it covers, and reads a branch name
+  only a remote has as that remote's branch, as git does. A switch or checkout that would change one of those files
+  is still refused. Tests: `tests/test-admission.py`.
 
 ## 0.32.0 (2026-11-27)
 

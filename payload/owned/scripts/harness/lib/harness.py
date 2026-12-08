@@ -3170,6 +3170,12 @@ def reflog_expiry_settings(assignments):
     return None
 
 
+def remote_branches(name):
+    """The remote-tracking branches called name: where no revision has the name, git checkout and git switch make a
+    local branch from one, and take its files."""
+    return git("for-each-ref", "--format=%(refname)", "refs/remotes/*/" + name).split()
+
+
 def git_policy_writes(words, cwd, depth=0):
     """Why an agent's git command may rewrite a user's policy file, from another revision, the index, a stash or a
     patch: the hooks refuse agents' edits to those files, and git would make the same edit outside them."""
@@ -3207,18 +3213,16 @@ def git_policy_writes(words, cwd, depth=0):
         return [REFLOG_REFUSAL % "git config gc.reflogExpire"]
     if sub not in REV_OPTIONS:
         return []
-    stdin, kept = None, []
-    for i, word in enumerate(rest):
-        redirect = re.match(r"^(\d*|&)(<|>>?|>&|<&)(.*)$", word)
-        if redirect:
-            target = redirect.group(3) or (rest[i + 1] if i + 1 < len(rest) else "")
-            stdin = target if redirect.group(2) == "<" and redirect.group(1) in ("", "0") else stdin
-            kept.append(None if redirect.group(3) else "skip")
-        elif kept and kept[-1] == "skip":
-            kept[-1] = None
-        else:
+    # shell_split sets a redirection operator apart from its target (2>&1 is "2>&" and "1"): neither is git's operand.
+    stdin, kept, operator = None, [], None
+    for word in rest:
+        if operator is None and not REDIRECTION_WORD.fullmatch(word):
             kept.append(word)
-    rest = [w for w in kept if w not in (None, "skip")]
+            continue
+        stdin = word if operator in ("<", "0<") else stdin
+        # In 2>&1>out, "1>" is the first operator's target and the next operator.
+        operator = word if REDIRECTION_WORD.fullmatch(word) else None
+    rest = kept
     options, operands, after = git_option_parts(rest, REV_OPTIONS[sub])
     flags = {name for name, _ in options}
     value = dict(options)
@@ -3237,11 +3241,13 @@ def git_policy_writes(words, cwd, depth=0):
             writes.append((operands[0] + ":", operands[1:] or None))
         elif operands:
             writes.append((":", operands))
+            writes += [(source + ":", None) for source in remote_branches(operands[0])] if len(operands) == 1 else []
     elif sub == "switch":
         start = [o for o in operands if o != "-"] or (["@{-1}"] if "-" in operands else [])
         target = start[-1] if start else "HEAD"
         if not (value.get("-c") or value.get("-C") or value.get("--orphan")) or start:
-            writes.append((target + ":", None))
+            sources = [target] if is_rev(target) else remote_branches(target) or [target]
+            writes += [(source + ":", None) for source in sources]
     elif sub == "restore":
         source = value.get("-s") or value.get("--source")
         staged_only = flags & {"-S", "--staged"} and not flags & {"-W", "--worktree"}
