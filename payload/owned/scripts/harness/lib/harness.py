@@ -163,6 +163,7 @@ USER_ONLY_KEYS = ("HARNESS_SPEC_GATE", "HARNESS_SKILL_GATE", "HARNESS_JUDGE_GATE
                   "HARNESS_TESTER", "HARNESS_ACCEPTANCE_PATHS", "HARNESS_ORCA_AGENTS", "HARNESS_ORCA_LAUNCH",
                   "HARNESS_SPEC_MAX_ITEMS", "HARNESS_LIGHT_LANE", "HARNESS_LIGHT_MAX_ITEMS", "HARNESS_LIGHT_MAX_FILES",
                   "HARNESS_REVIEW", "HARNESS_DELIVER", "HARNESS_PROFILE", "HARNESS_REQ_STYLE",
+                  "HARNESS_CI_RUNNER_RERUN", "HARNESS_CI_RUNNER_WAIT", "HARNESS_CI_RUNNER_INSPECT",
                   "HARNESS_SANDBOX_BACKEND", "HARNESS_SANDBOX_REQUIRE", "HARNESS_SANDBOX_START", "HARNESS_SANDBOX_CMD",
                   "HARNESS_ATTEST_SIGNING", "HARNESS_ATTEST_KMS_KEY", "HARNESS_ATTEST_KMS_IDENTITY")
 # Organisation profiles (HARNESS_PROFILE, user-only). "triple": a supervised pilot where only a human merges, so the
@@ -407,6 +408,9 @@ DEFAULTS = {
     "HARNESS_DEBUGGER": "on",
     "HARNESS_REVIEW": "on",
     "HARNESS_DELIVER": "on",
+    "HARNESS_CI_RUNNER_RERUN": "",
+    "HARNESS_CI_RUNNER_WAIT": "",
+    "HARNESS_CI_RUNNER_INSPECT": "",
     "HARNESS_SPEC_MAX_ITEMS": "30",
     "HARNESS_LIGHT_LANE": "off",
     "HARNESS_LIGHT_MAX_ITEMS": "3",
@@ -4165,7 +4169,8 @@ FAILURE_CLASSES = {
 }
 FAILURE_RULES = (   # (class, regex over "<kind> <reason>"), first match wins
     ("unchanged_repeat", r"(?i)changed nothing|without progress|no progress|no resolution|came back \d+ times"),
-    ("tool_timeout", r"(?i)time[sd]? ?out|timed out|worker .*failed|unreachable"),
+    ("tool_timeout", r"(?i)time[sd]? ?out|timed out|worker .*failed|unreachable"
+                     r'|delivery failed \([^)]*\): \[\{"runner_fault"'),
     ("permission_denied", r"(?i)^(approval|out-of-band change)\b|refused|permission|not allowed|blocked by"),
     ("invalid_args", r"(?i)invalid (arg|argument|input|option)|unknown (argument|option|flag)|usage:"),
     ("failed_test", r"(?i)^judge failed|tests? fail|not met|delivery failed|checks? failed"),
@@ -6423,6 +6428,10 @@ def health():
             re.compile(values[key])
         except re.error as exc:
             issues.append(("error", "%s is not a valid regex (%s)" % (key, exc)))
+    for _, key, _ in RUNNER_FAULTS:
+        problem = runner_pattern_problem(values[key]) if values[key].strip() else None
+        if problem:
+            issues.append(("error", "%s %s" % (key, problem)))
     for key in ("HARNESS_RISK_MAX_FILES", "HARNESS_GRILL_MAX_ROUNDS"):
         if not values[key].isdigit():
             issues.append(("error", "%s must be a number" % key))
@@ -9901,6 +9910,83 @@ def latest_delivery(head, signed=False, task=None):
     return None
 
 
+# A red check that is the runner's fault, by the user's patterns (user-only, so the agents whose run failed can't
+# write the list). Most cautious first: the first kind whose pattern matches a finding names it.
+RUNNER_FAULTS = (
+    ("inspect", "HARNESS_CI_RUNNER_INSPECT", "inspect the runner before any rerun (its disk, network and image), "
+     "then rerun the failed jobs and run the deliverer again"),
+    ("wait", "HARNESS_CI_RUNNER_WAIT", "wait for the runner or the provider to recover, then rerun the failed jobs "
+     "and run the deliverer again"),
+    ("rerun", "HARNESS_CI_RUNNER_RERUN", "rerun the failed jobs (gh run rerun <run-id> --failed), then run the "
+     "deliverer again"),
+)
+FINDING_TEXT_MAX = 8000
+
+
+def runner_pattern_problem(value):
+    """Why a HARNESS_CI_RUNNER_* value can't be used, or None. A pattern that matches the empty text (a stray | does
+    it) would make every red check the runner's fault."""
+    try:
+        if re.compile(value).search(""):
+            return "matches the empty text, so every red check would count as a runner fault"
+    except re.error as exc:
+        return "is not a valid regex (%s)" % exc
+    return None
+
+
+def runner_fault_patterns():
+    """[(kind, regex, action)] for the HARNESS_CI_RUNNER_* settings that are set, most cautious first. One doctor
+    reports as unusable matches nothing."""
+    values = conf()
+    return [(kind, re.compile(values[key]), action) for kind, key, action in RUNNER_FAULTS
+            if values[key].strip() and not runner_pattern_problem(values[key])]
+
+
+def finding_text(finding):
+    """What the runner patterns are matched against: the finding's issue and the log lines the deliverer quoted."""
+    parts = [finding.get("issue"), finding.get("log")]
+    return "\n".join("\n".join(map(str, part)) if isinstance(part, list) else str(part)
+                     for part in parts if part is not None)[:FINDING_TEXT_MAX]
+
+
+def delivery_failed(step, last):
+    """The delivery-failed step for the report last. A finding that matches one of the user's runner patterns is the
+    runner's fault, not the code's: it goes to the user with the action to take, never into a fix task. The split is
+    made here and the event stays as recorded, so a pattern the user adds later applies to a failure already logged."""
+    findings = last.get("findings_detail") or []
+    answer = dict(step, step="delivery-failed", role=None, delivery=last.get("delivery"), pr=last.get("pr"),
+                  findings=findings, owners=last.get("owners") or [],
+                  needed="a fix task for each finding (or the user, for theirs), then deliver again")
+    patterns = runner_fault_patterns()
+    if not patterns or not isinstance(findings, list):
+        return answer
+    split, kinds = [], set()
+    for finding in findings:
+        if not isinstance(finding, dict):
+            split.append(finding)
+            continue
+        text = finding_text(finding)
+        fault = next(((kind, action) for kind, regex, action in patterns if regex.search(text)), None)
+        if not fault:
+            # Only the harness marks a runner fault: a mark the deliverer wrote itself is dropped.
+            split.append({key: value for key, value in finding.items() if key != "runner_fault"})
+            continue
+        kinds.add(fault[0])
+        marked = {"runner_fault": fault[0], "recommended": "runner fault: %s" % fault[1]}
+        marked.update((key, value) for key, value in finding.items() if key not in marked)
+        marked["owner"] = "user"
+        split.append(marked)
+    if not kinds:
+        return dict(answer, findings=split)
+    action = next(action for kind, _, action in patterns if kind in kinds)
+    faults = sum(1 for finding in split if isinstance(finding, dict) and "runner_fault" in finding)
+    needed = ("the user, with no fix task (the runner failed, not the code): %s" % action if faults == len(split) else
+              "a fix task for each code finding (or the user, for theirs), then deliver again; the runner faults are "
+              "the user's, with no fix task: %s" % action)
+    return dict(answer, findings=split, needed=needed,
+                owners=sorted({str(f.get("owner")) for f in split if isinstance(f, dict) and f.get("owner")}))
+
+
 def delivery_step(step):
     """A finished task is done once the branch tip that holds it is delivered: pushed, in a PR, CI green."""
     mode = conf()["HARNESS_DELIVER"]
@@ -9915,9 +10001,7 @@ def delivery_step(step):
         if last and last.get("delivery") == "delivered":
             return dict(step, step="done", role=None, pr=last.get("pr"))
         if last:
-            return dict(step, step="delivery-failed", role=None, delivery=last.get("delivery"), pr=last.get("pr"),
-                        findings=last.get("findings_detail") or [], owners=last.get("owners") or [],
-                        needed="a fix task for each finding (or the user, for theirs), then deliver again")
+            return delivery_failed(step, last)
         return dict(step, step="deliver", role=None, external=True, head=head[:12],
                     needed="delivery from the trusted clone (HARNESS_DELIVER=external): harness.py delivery-plan "
                            "%s --json, then delivery-record" % step["task"])
@@ -9932,9 +10016,7 @@ def delivery_step(step):
     if last and last.get("delivery") == "delivered":
         return dict(step, step="done", role=None, pr=last.get("pr"))
     if last:
-        return dict(step, step="delivery-failed", role=None, delivery=last.get("delivery"), pr=last.get("pr"),
-                    findings=last.get("findings_detail") or [], owners=last.get("owners") or [],
-                    needed="a fix task for each finding (or the user, for theirs), then deliver again")
+        return delivery_failed(step, last)
     return dict(step, step="deliver", role="deliverer", head=head[:12])
 
 

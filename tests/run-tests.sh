@@ -105,6 +105,7 @@ no-merge-profile|the no-merge profile: every merge path, per profile in harness.
 task-budget|the per-task spend cap: the ledger across resumes, the proxy's refusal, cost on the receipt (ADR-008; properties need hypothesis)
 intake|intake: provenance, dedupe, the trusted-sender verdict, request text as data (ADR-008; properties need hypothesis)
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
+runner-faults|a red check that matches the user's runner patterns goes to the user with an action, not into a fix task (properties need hypothesis)
 denials|refusals, permission denials and rephrasings: event log, transcript sweep, rephrase refusal, report, receipt
 delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
 agent-hooks|agents' own hooks record verdicts and keep write scopes
