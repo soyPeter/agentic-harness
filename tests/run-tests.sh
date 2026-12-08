@@ -110,6 +110,7 @@ delivery-checks|delivered with checks "none" while a pushed workflow runs on eve
 agent-hooks|agents' own hooks record verdicts and keep write scopes
 agent-config|the agent CLIs' own configuration: agents can't change it, a setting that turns the harness off is an error, hooks run python3 -I
 admission|third-party bundles: admission records, revocation, skills that run as they load (ADR-006; properties need hypothesis)
+skill-lint|the skill format lint: required rules fail, missing numbered steps and error recovery only warn
 live-plugin|live: a plugin judge verdict is recorded (runs with HARNESS_E2E=1)
 sandbox-egress|live: the sandbox's allowlist, capabilities and evidence in a real container (runs with HARNESS_E2E=1)"
 # On a 3-CPU macOS runner the whole suite took up to 44 minutes. Part 2 holds the heaviest files, part 1 the rest and
@@ -514,49 +515,13 @@ expect 1 "doctor reports a missing pipeline agent" "$F/scripts/harness/doctor.sh
 mv "$WORK/judge.md.bak" "$F/.claude/agents/judge.md"
 
 section "skill format contract (core and profiles)"
-out=$(python3 - "$HARNESS" <<'EOF'
-import re, sys
-from pathlib import Path
-root = Path(sys.argv[1])
-skills = {}
-for base in [root / "payload/owned/.claude/skills"] + sorted(root.glob("catalog/*/install/.claude/skills")) + sorted(root.glob("catalog/*/options/*/install/.claude/skills")):
-    for f in sorted(base.glob("*/SKILL.md")):
-        skills[f.parent.name] = f
-problems = []
-for name, f in sorted(skills.items()):
-    text = f.read_text()
-    lines = text.splitlines()
-    if not text.startswith("---\n"):
-        problems.append("%s: frontmatter is not the first thing in the file" % name)
-        continue
-    front = text.split("---", 2)[1]
-    fields = dict(re.findall(r"^([a-z-]+):\s*(.+)$", front, re.M))
-    for key in ("name", "description", "applies-to", "last-verified"):
-        if not fields.get(key):
-            problems.append("%s: missing frontmatter field %s" % (name, key))
-    if fields.get("name") != name:
-        problems.append("%s: name %r does not match its folder" % (name, fields.get("name")))
-    if len(lines) > 220:
-        problems.append("%s: SKILL.md has %d lines (limit 220)" % (name, len(lines)))
-    linked = re.search(r"^## Linked skills\s*$(.*?)(^## |\Z)", text, re.M | re.S)
-    if not linked:
-        problems.append("%s: no '## Linked skills' section" % name)
-    else:
-        for ref in re.findall(r"^\s*[-*]\s+`([a-z0-9-]+)`", linked.group(1), re.M):
-            if ref not in skills:
-                problems.append("%s: links to unknown skill %s" % (name, ref))
-    for extra in f.parent.glob("*.md"):
-        if extra.name != "SKILL.md" and len(extra.read_text().splitlines()) > 320:
-            problems.append("%s/%s: linked file over 320 lines" % (name, extra.name))
-print("skills:", " ".join(sorted(skills)))
-print("\n".join(problems) or "OK")
-EOF
-)
-contains "every skill follows the format contract" "OK" "$out"
+out=$(python3 -B "$HARNESS/tests/skill_lint.py" --root "$HARNESS" 2>&1); code=$?
+printf '%s\n' "$out" | sed 's/^/        /'
+[ "$code" -eq 0 ] && ok "every skill follows the format contract" || bad "every skill follows the format contract (tests/skill_lint.py: exit $code, expected 0)"
 for s in requirements-writing adr-writing architecture api-design openapi code-quality module-testing security changelog change-review \
          java java-test java-review quarkus quarkus-cdi jdbi containers container-security \
          typescript typescript-test react nextjs disputes-pci; do
-  contains "skill present: $s" " $s" " ${out%%$'\n'*} "
+  contains "skill present: $s" "/skills/$s/SKILL.md" "$out"
 done
 leaks=$(grep -rlE -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b' "$HARNESS/payload" "$HARNESS/catalog" 2>/dev/null)
 expect 0 "no payload file trips the core secret rules" test -z "$leaks"

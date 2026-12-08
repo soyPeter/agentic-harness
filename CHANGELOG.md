@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The self-test lints the skill format (tests and docs only).** `tests/skill_lint.py` checks every owned and catalog
+  `SKILL.md` against `backbone/SKILLS.md`: frontmatter first, the four required keys, a `name` equal to the folder and
+  at most 200 lines. It replaces the inline check in `tests/run-tests.sh`, which allowed 220 lines and read only one
+  of two option skills with the same name (`typescript-test` for Jest and for Vitest). Missing numbered steps and a
+  missing error-recovery section only warn. All 24 skills pass; 8 have no numbered steps and none has an
+  error-recovery section. `tests/test-skill-lint.py` tests the lint. No behaviour changed.
 - **Every refusal and permission denial is recorded, and a rephrased refusal is refused.** In a supervised pilot,
   agents retried refused or denied commands in another spelling or through the Read tool, and their final messages
   named 10 of 14 permission denials.
