@@ -3320,6 +3320,778 @@ def code_findings(code, label):
     return found
 
 
+# --------------------------------------------------------------------------- programs that write the project's files
+# A program an interpreter runs (python3 -c, a heredoc, a script the command writes, a scratch script in a temp folder)
+# can change a file of the project where no gate sees the change. The shell checks read such a program for its write
+# calls and the paths they name. They read it as text: it may be Python, JavaScript, Ruby or Perl, shell-escaped or cut
+# short, so nothing here parses it as its language would, and text the checks can't follow gives "can't work out",
+# never an error. Every scan is linear in the text and bounded by the limits below: this runs in the hook's budget.
+PROGRAM_MAX = 1 << 20   # characters of a program that are read
+EXPRESSION_MAX = 2048   # characters of one expression
+CALLS_MAX = 500         # calls by a write call's name that are read in one program
+VALUES_MAX = 16         # values one expression can have
+SOURCES_MAX = 8         # values a program gives one name
+NESTING_MAX = 8         # expressions inside each other, and names defined by other names
+NAMED_MAX = 512         # paths a program names that are looked up in the project
+LISTED_MAX = 2048       # folder entries the patterns a program names are matched against
+# What a write call's target can be: ("text", the path, whether it is a path object), ("start", how the path begins),
+# a path outside the project (a temp file, the null device), or one the checks can't work out.
+OUTSIDE, UNKNOWN = ("outside",), ("unknown",)
+PROGRAM_LANGUAGES = {"python": "python", "perl": "perl", "ruby": "ruby"}   # every other runtime runs JavaScript
+QUOTED = r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\""
+# Comments and string literals. \Z closes a comment or a long string the text leaves open: a pattern that failed there
+# would be tried again from every later opener, in time quadratic in the text.
+PROGRAM_TOKENS = {
+    "python": re.compile(r"#[^\n]*|'''(?:[^\\]|\\.)*?(?:'''|\Z)|\"\"\"(?:[^\\]|\\.)*?(?:\"\"\"|\Z)|" + QUOTED, re.S),
+    "node": re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)|`(?:[^`\\]|\\.)*`|" + QUOTED, re.S),
+    "ruby": re.compile(r"#[^\n]*|" + QUOTED, re.S),
+    "perl": re.compile(r"(?<![$\\])#[^\n]*|" + QUOTED, re.S),
+}
+# A value the program puts into a string literal: an f-string's {x}, a template's ${x}, Ruby's #{x}, Perl's $x.
+INTERPOLATED = {"python": re.compile(r"\{([^{}]*)\}"), "node": re.compile(r"\$\{([^{}]*)\}"),
+                "ruby": re.compile(r"#\{([^{}]*)\}"), "perl": re.compile(r"(\$\w+)")}
+UNESCAPED = re.compile(r"\\([\\'\"`/])")
+NAME = re.compile(r"[$@]?[A-Za-z_]\w*")
+DOTTED = re.compile(r"[$@]?[A-Za-z_][\w.]*")
+STRING_PREFIX = re.compile(r"[A-Za-z]{0,2}(?=['\"`])|")
+BRACKET = re.compile(r"[()\[\]{}]")
+SPLITS = {sign: re.compile(r"[()\[\]{}%s]" % sign) for sign in ",+/"}
+STATEMENT_END = re.compile(r"[()\[\]{},;\n]")
+ITERABLE_END = re.compile(r"[()\[\]{}:\n]")
+LINE_END = re.compile(r"[;\n]")
+# Ruby and Perl call without parentheses: the arguments end where a condition or a block starts.
+TRAILER = re.compile(r"\s(?:or|and|if|unless|do)\b|\|\||\{")
+KEYWORD = re.compile(r"\s*([A-Za-z_]\w*)\s*=(?!=)")
+METHOD = re.compile(r"\.\s*([A-Za-z_]\w*)$")
+# Each pattern starts at the start of a name or of a run of blanks: tried from every character of a long name or run,
+# it would take time quadratic in its length.
+PROGRAM_ASSIGNS = re.compile(r"(?<![\w.$@])([$@]?[A-Za-z_]\w*)[ \t]*(?::[ \t]*[\w.]+(?:\[[\w., ]*\])?[ \t]*)?"
+                             r"([-+*/%|&^.])?=(?![=~>])")
+PROGRAM_LOOPS = re.compile(r"\bfor\b[ \t]*\(?[ \t]*(?:(?:const|let|var)[ \t]+)?([A-Za-z_$][\w$]*)[ \t]+(?:in|of)\b")
+PROGRAM_PARAMETERS = re.compile(r"\b(?:def|function)\b[ \t]*[\w$.]*[ \t]*\(([^()]*)\)|\blambda\b([^:\n]*):")
+PROGRAM_ARROWS = re.compile(r"\(([^()]*)\)[ \t]*=>|(?<![\w$])([A-Za-z_$][\w$]*)[ \t]*=>")
+PROGRAM_BINDINGS = re.compile(r"(?<![ \t])[ \t]+as[ \t]+([A-Za-z_]\w*)")
+PARAMETER = re.compile(r"[\s*&]*([$@]?[A-Za-z_]\w*)")
+# Calls that give a path made of their arguments (the first four give a path object), the working directory, a
+# folder's parent, a temp file or folder, and methods that give their receiver's own path.
+PATH_MAKERS = ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "pathlib.PosixPath", "Pathname",
+               "Pathname.new")
+JOINS = PATH_MAKERS + ("os.path.join", "os.path.abspath", "os.path.realpath", "os.path.normpath",
+                       "os.path.expanduser", "os.fspath", "str", "path.join", "path.resolve", "path.normalize",
+                       "String", "File.join", "File.expand_path")
+CWD_CALLS = ("os.getcwd", "Path.cwd", "pathlib.Path.cwd", "process.cwd", "Dir.pwd")
+DIRNAME_CALLS = ("os.path.dirname", "path.dirname", "File.dirname")
+TEMP_CALL = re.compile(r"(?:^|\.)(?:mkdtemp|mkstemp|mktemp|gettempdir|NamedTemporaryFile|TemporaryDirectory|"
+                       r"TemporaryFile|tmpdir|mkdtempSync|mktmpdir)$|^(?:tempfile|Tempfile)\b")
+KEEPING_METHODS = ("resolve", "absolute", "expanduser", "as_posix", "strip", "toString", "to_s")
+DEVNULLS = ("os.devnull", "subprocess.DEVNULL")
+# Where a program reads the environment, and the two folders it names there: the temp folder, which is outside the
+# project, and the home folder, which is read as ~ since the project may be under it.
+ENVIRONMENTS = ("os.environ", "process.env", "ENV")
+ENVIRONMENT_CALLS = ("os.environ.get", "os.getenv")
+TEMP_VARIABLES = ("TMPDIR", "TMP", "TEMP")
+HOME_CALLS = ("Path.home", "pathlib.Path.home", "os.homedir", "Dir.home")
+GLOB_SIGN = re.compile(r"[*?\[]")
+ARGV = {"python": ("sys.argv", "argv"), "node": ("process.argv",), "ruby": ("ARGV",), "perl": ("$ARGV",)}
+# An open mode that writes (w, a, x, r+, wb, Ruby's w:utf-8), all of the string: a path is no mode.
+WRITE_MODE = re.compile(r"(?=[rbts]*[wax+])[rwaxbts+]{1,4}(?::.*)?")
+PERL_MODE = re.compile(r"\s*(\+?[<>]{1,2})\s*(.*)$", re.S)
+# Write calls, per language: (the receivers a call is made on, "" for a bare call; its names; what it writes: the
+# arguments at those indexes, "all" of them, its "receiver", its first argument when its "mode" writes, its receiver
+# when its "receiver mode" writes, its receiver and first argument when the receiver is a "path" object (text.replace
+# and frame.rename write no file), or what Perl's open says).
+OBJECT = r"(?!(?:os|sys|shutil|subprocess|webbrowser|zipfile|tarfile)$).+"
+NODE_FS = r"fs|fsp|fsPromises|promises|fs\.promises|require\(.*\)(?:\.promises)?"
+WRITE_CALLS = {language: tuple((re.compile(receivers, re.S), re.compile(names), writes)
+                               for receivers, names, writes in rows) for language, rows in {
+    "python": ((r"|io|codecs|builtins|gzip|bz2|lzma", "open", "mode"),
+               ("os", "remove|unlink|rmdir|chmod|truncate", (0,)),
+               ("os", "rename|replace", (0, 1)),
+               ("shutil", r"copy(?!fileobj)\w*", (1,)),
+               ("shutil", "move", (0, 1)),
+               ("shutil", "rmtree", (0,)),
+               (OBJECT, "write_text|write_bytes|unlink|touch|rmdir", "receiver"),
+               (OBJECT, "open", "receiver mode"),
+               (OBJECT, "rename|replace", "path")),
+    "node": ((r".*", "writeFileSync|writeFile|appendFileSync|appendFile|unlinkSync|rmSync|rmdirSync|truncateSync|"
+                     "createWriteStream", (0,)),
+             (r".*", "renameSync", (0, 1)),
+             (r".*", "copyFileSync|copyFile|cpSync", (1,)),
+             (NODE_FS, "unlink|rm|rmdir|truncate", (0,)),
+             (NODE_FS, "rename", (0, 1)),
+             (NODE_FS, "openSync|open", "mode")),
+    "ruby": (("File|IO", "write|binwrite", (0,)),
+             ("File", "delete|unlink", "all"),
+             ("File", "rename", (0, 1)),
+             ("File", "open", "mode")),
+    "perl": (("", "open", "perl open"),
+             ("", "unlink", "all"),
+             ("", "rename", (0, 1))),
+}.items()}
+WRITE_NAMES = {language: re.compile(r"(?<![\w$@])(%s)(?!\w)[ \t]*%s" % (
+    "|".join(names.pattern for _, names, _ in rows), r"(?=\()" if language in ("python", "node") else ""))
+    for language, rows in WRITE_CALLS.items()}
+
+
+def few(values):
+    """values without repeats, cut to VALUES_MAX; a cut list also holds UNKNOWN, for the ones left out."""
+    values = list(dict.fromkeys(values))
+    return values if len(values) <= VALUES_MAX else values[:VALUES_MAX] + [UNKNOWN]
+
+
+def spliced(left, right, slash):
+    """left followed by right: as components of one path (slash; an absolute right replaces left), or as one string."""
+    if left == OUTSIDE or left[0] == "start":
+        return left
+    absolute = right == OUTSIDE or (right != UNKNOWN and os.path.isabs(right[1]))
+    if left == UNKNOWN:
+        return right if slash and absolute else UNKNOWN
+    if right == OUTSIDE:
+        return OUTSIDE if slash else ("start", left[1]) if left[1] else UNKNOWN
+    if slash and absolute:
+        return right
+    head = left[1] + ("/" if slash and left[1] and not left[1].endswith("/") else "")
+    if right == UNKNOWN:
+        return ("start", head) if head else UNKNOWN
+    return ("start", head + right[1]) if right[0] == "start" else ("text", head + right[1], slash)
+
+
+def joined(parts, slash):
+    """The values of expressions written one after the other (slash: as the components of one path)."""
+    values = parts[0] if parts else [UNKNOWN]
+    for part in parts[1:]:
+        values = few(spliced(a, b, slash) for a in values for b in part)
+    return values
+
+
+def parent(value):
+    if value[0] != "text":
+        return value if value == OUTSIDE else UNKNOWN
+    return ("text", os.path.dirname(value[1].rstrip("/")) or ("/" if value[1].startswith("/") else "."), True)
+
+
+def environment(name):
+    """What the environment variable called name holds, as far as the checks say."""
+    return OUTSIDE if name in TEMP_VARIABLES else ("text", "~", False) if name == "HOME" else UNKNOWN
+
+
+class Program(object):
+    """The text of a program an interpreter runs, read for the files its write calls name. String literals and
+    comments are set apart first (masked: the same text with the inside of every literal and every comment blanked),
+    so a call, an assignment or a bracket is found only where the program has one."""
+
+    def __init__(self, text, prog, operands=(), script=None):
+        self.cut = len(text) > PROGRAM_MAX
+        self.text = text[:PROGRAM_MAX]
+        self.language = PROGRAM_LANGUAGES.get(prog.rstrip("0123456789."), "node")
+        self.operands = list(operands)   # the command's words after the script or the code; None: one not resolved
+        self.script = script             # the path of the file the program is, when it is one
+        self.literals = {}               # where each string literal starts: where it ends
+        self.masked = PROGRAM_TOKENS[self.language].sub(self.masked_token, self.text)
+        self.moves = bool(re.search(r"\bchdir\b", self.masked))   # its relative paths start where it goes
+        self.sources = {}                # name: [(where a value given to it starts, ends, whether as each item of it)]
+        self.known = {}                  # (name, as items): the name's values, once worked out
+        self.read_names()
+
+    def masked_token(self, match):
+        token = match.group()
+        if token[0] not in "'\"`":
+            return re.sub(r"[^\n]", " ", token)
+        self.literals[match.start()] = match.end()
+        return token[0] + "\x00" * (len(token) - 2) + token[0]
+
+    def read_names(self):
+        """Fills sources with what the program gives each name: assignments, loops over a list, Python's with ... as,
+        and parameters (no span: a value only the call knows, as after += and its like)."""
+        def give(name, begin=None, end=None, each=False):
+            given = self.sources.setdefault(name, [])
+            if len(given) <= SOURCES_MAX:
+                given.append((begin, end, each))
+
+        for m in PROGRAM_ASSIGNS.finditer(self.masked):
+            give(m.group(1), None if m.group(2) else m.end())
+        for m in PROGRAM_LOOPS.finditer(self.masked):
+            give(m.group(1), m.end(), each=True)
+        headers = list(PROGRAM_PARAMETERS.finditer(self.masked))
+        headers += PROGRAM_ARROWS.finditer(self.masked) if self.language == "node" else []
+        for m in headers:
+            for piece in next(filter(None, m.groups()), "").split(","):
+                name = PARAMETER.match(piece)
+                if name:
+                    give(name.group(1))
+        for m in PROGRAM_BINDINGS.finditer(self.masked) if self.language == "python" else ():
+            give(m.group(1), *(self.before(m.start()) or ()))
+
+    def literal(self, start):
+        """(the text of the string literal that starts at start, whether all of it is written out: the program puts
+        no value of its own into it)."""
+        token = self.text[start:self.literals[start]]
+        quote = token[0]
+        width = 3 if token[:3] == quote * 3 and len(token) >= 6 else 1
+        body = token[width:-width] if token.endswith(quote * width) and len(token) >= 2 * width else token[width:]
+        formatted = "f" in re.search(r"[A-Za-z]*$", self.text[max(0, start - 2):start]).group().lower()
+        mark = {"python": "{" if formatted else None, "node": "${" if quote == "`" else None,
+                "ruby": "#{" if quote == '"' else None, "perl": "$" if quote == '"' else None}[self.language]
+        return body, not (mark and mark in body)
+
+    def literal_values(self, start, depth):
+        body, plain = self.literal(start)
+        if plain:
+            return [("text", UNESCAPED.sub(r"\1", body), False)]
+        pieces = INTERPOLATED[self.language].split(body)
+        return joined([[("text", piece, False)] if at % 2 == 0 else
+                       self.named(piece.strip(), depth + 1) if NAME.fullmatch(piece.strip()) else [UNKNOWN]
+                       for at, piece in enumerate(pieces[:VALUES_MAX])], False)
+
+    def close_of(self, at, limit):
+        """The index of the bracket that closes the one at masked[at], before limit, or -1."""
+        depth = 0
+        for m in BRACKET.finditer(self.masked, at, limit):
+            depth += 1 if m.group() in "([{" else -1
+            if depth <= 0:
+                return m.start() if depth == 0 else -1
+        return -1
+
+    def open_of(self, start, end):
+        """The index of the bracket that opens the one closing at masked[end - 1], not before start, or -1."""
+        depth = 0
+        for at, bracket in reversed([(m.start(), m.group()) for m in BRACKET.finditer(self.masked, start, end)]):
+            depth += 1 if bracket in ")]}" else -1
+            if depth <= 0:
+                return at if depth == 0 else -1
+        return -1
+
+    def split(self, start, end, sign):
+        """The spans of masked[start:end] between its signs (a comma, + or /) that are outside every bracket."""
+        spans, depth, begin = [], 0, start
+        for m in SPLITS[sign].finditer(self.masked, start, end):
+            if m.group() in "([{":
+                depth += 1
+            elif m.group() in ")]}":
+                depth -= 1
+            elif depth == 0:
+                spans.append((begin, m.start()))
+                begin = m.end()
+        return spans + [(begin, end)]
+
+    def filled(self, spans):
+        return [span for span in spans if self.masked[span[0]:span[1]].strip()]
+
+    def trimmed(self, start, end):
+        """start and end without the white space around the expression, and without parentheses around all of it."""
+        for _ in range(4):
+            while start < end and self.masked[start].isspace():
+                start += 1
+            while end > start and self.masked[end - 1].isspace():
+                end -= 1
+            if end - start < 2 or self.masked[start] != "(" or self.close_of(start, end) != end - 1:
+                break
+            start, end = start + 1, end - 1
+        return start, end
+
+    def before(self, at):
+        """The span of the expression that ends where masked[at] starts: a name with its attributes, calls and
+        subscripts, back to the white space or operator before it. None when there is none, or when its brackets
+        don't open within what is read."""
+        i, depth, floor = at, 0, max(0, at - EXPRESSION_MAX)
+        while i > floor:
+            ch = self.masked[i - 1]
+            if ch in ")]}":
+                depth += 1
+            elif ch in "([{":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and not (ch.isalnum() or ch in "_$@.'\"`\x00"):
+                break
+            i -= 1
+        return (i, at) if i < at and depth == 0 else None
+
+    def written_out(self, start, end):
+        """The text of the string literal that is all of masked[start:end], when all of it is written out; else None."""
+        start, end = self.trimmed(start, end)
+        body, plain = self.literal(start) if self.literals.get(start) == end else (None, False)
+        return body if plain else None
+
+    def value_end(self, begin, each):
+        """Where the value that starts at masked[begin] ends: at the end of its statement or argument, or for a loop's
+        list (each) at the colon or parenthesis after it."""
+        depth, limit = 0, min(len(self.masked), begin + EXPRESSION_MAX + 1)
+        for m in (ITERABLE_END if each else STATEMENT_END).finditer(self.masked, begin, limit):
+            if m.group() in "([{":
+                depth += 1
+            elif depth == 0:
+                return m.start()
+            elif m.group() in ")]}":
+                depth -= 1
+        return limit
+
+    def values(self, start, end, depth=0, each=False):
+        """What the expression masked[start:end] can be when the program runs, as a list of values (see OUTSIDE). each:
+        the expression is looped over, and its items are what counts."""
+        start, end = self.trimmed(start, end)
+        if depth > NESTING_MAX or not 0 < end - start <= EXPRESSION_MAX:
+            return [UNKNOWN]
+        for sign in ("+", "/") if self.language == "python" else ("+",):   # a / b joins pathlib's paths
+            spans = self.split(start, end, sign)
+            if len(spans) > 1:
+                return joined([self.values(a, b, depth + 1) for a, b in spans], sign == "/")
+        text = self.masked[start:end]
+        quote = start + len(STRING_PREFIX.match(text).group())
+        if self.literals.get(quote) == end:
+            return self.literal_values(quote, depth)
+        listed = text[0] == "[" and self.close_of(start, end) == end - 1
+        items = self.filled(self.split(start + listed, end - listed, ","))
+        if listed or len(items) > 1:
+            return few(v for a, b in items for v in self.values(a, b, depth + 1)) if each and items else [UNKNOWN]
+        if text[-1] == "]":
+            return self.subscript(start, end, depth, each)
+        if text[-1] == ")":
+            return self.call(start, end, depth)
+        return self.attribute(text, start, depth, each) if DOTTED.fullmatch(text) else [UNKNOWN]
+
+    def subscript(self, start, end, depth, each):
+        opened = self.open_of(start, end)
+        if opened <= start or self.masked[opened] != "[":
+            return [UNKNOWN]
+        base, index = self.masked[start:opened].strip(), self.masked[opened + 1:end - 1].strip()
+        if base in ARGV[self.language]:
+            return self.operand_values(index, each)
+        if base in ENVIRONMENTS:
+            return [environment(self.written_out(opened + 1, end - 1))]
+        if base.endswith(".parents") and index.isdigit() and int(index) < NESTING_MAX:
+            values = self.values(start, self.masked.rfind(".parents", start, opened), depth + 1)
+            for _ in range(int(index) + 1):
+                values = [parent(value) for value in values]
+            return few(values)
+        return [UNKNOWN]
+
+    def operand_values(self, index, each):
+        """The command's operands a subscript of the argument list names: argv[N], or argv[N:] in a loop."""
+        first = {"python": 1, "node": 2 if self.script else 1}.get(self.language, 0)
+        operands = [("text", operand, False) if operand else UNKNOWN for operand in self.operands]
+        if each and re.fullmatch(r"\d*:", index):
+            return few(operands[max(0, int(index[:-1] or 0) - first):]) or [UNKNOWN]
+        if not re.fullmatch(r"-?\d{1,6}", index):
+            return [UNKNOWN]
+        at = int(index) - first if int(index) >= 0 else len(operands) + int(index)
+        return [operands[at]] if 0 <= at < len(operands) else [UNKNOWN]
+
+    def call(self, start, end, depth):
+        opened = self.open_of(start, end)
+        if opened <= start or self.masked[opened] != "(":
+            return [UNKNOWN]
+        callee = self.masked[start:opened].rstrip()
+        arguments = self.filled(self.split(opened + 1, end - 1, ","))
+        if TEMP_CALL.search(callee):
+            return [OUTSIDE]
+        if callee in CWD_CALLS:
+            return [("text", ".", True)]
+        if callee in HOME_CALLS:
+            return [("text", "~", callee.endswith("Path.home"))]
+        if callee in ENVIRONMENT_CALLS and arguments:
+            return [environment(self.written_out(*arguments[0]))]
+        if callee in JOINS:
+            values = joined([self.values(a, b, depth + 1) for a, b in arguments] or [[("text", ".", True)]], True)
+            return [("text", value[1], callee in PATH_MAKERS) if value[0] == "text" else value for value in values]
+        if callee in DIRNAME_CALLS and arguments:
+            return few(parent(value) for value in self.values(arguments[0][0], arguments[0][1], depth + 1))
+        method = METHOD.search(callee)
+        if not method:
+            return [UNKNOWN]
+        values = self.values(start, start + method.start(), depth + 1)
+        if method.group(1) in KEEPING_METHODS:
+            return values
+        if method.group(1) == "joinpath":
+            return joined([values] + [self.values(a, b, depth + 1) for a, b in arguments], True)
+        return few(OUTSIDE if value == OUTSIDE else UNKNOWN for value in values)
+
+    def attribute(self, text, start, depth, each):
+        """The values of a name, or of an attribute of one."""
+        if text in ARGV[self.language]:
+            return self.operand_values(":", True) if each else [UNKNOWN]
+        if text in DEVNULLS:
+            return [OUTSIDE]
+        if text in ("__file__", "__filename", "__FILE__", "__dirname"):
+            value = ("text", self.script, False) if self.script else UNKNOWN
+            return [parent(value) if text == "__dirname" else value]
+        if text in CWD_CALLS:
+            return [("text", ".", True)]
+        if text in HOME_CALLS:   # Ruby calls without parentheses
+            return [("text", "~", False)]
+        receiver, dot, name = text.rpartition(".")
+        if not dot:
+            return self.named(text, depth, each)
+        if receiver in ENVIRONMENTS:
+            return [environment(name)]
+        values = self.values(start, start + len(receiver), depth + 1)
+        return few(parent(value) if name == "parent" else OUTSIDE if value == OUTSIDE else UNKNOWN for value in values)
+
+    def named(self, name, depth, each=False):
+        """The values the program gives a name; UNKNOWN when it gives none that is read here."""
+        key = (name, each)
+        if key not in self.known:
+            self.known[key] = [UNKNOWN]   # what a name defined by itself (p = p + ".bak") is, while it is worked out
+            given, found = self.sources.get(name, []), []
+            for begin, end, items in given[:SOURCES_MAX]:
+                if begin is None:
+                    found.append(UNKNOWN)
+                    continue
+                end = self.value_end(begin, items) if end is None else end
+                found += self.values(begin, end, depth + 1, each or items)
+            self.known[key] = few(found + [UNKNOWN] * (len(given) > SOURCES_MAX)) or [UNKNOWN]
+        return self.known[key]
+
+    def arguments(self, at):
+        """The spans of the arguments of the call whose name ends before masked[at]: in its parentheses or, without
+        them (Ruby, Perl), up to the end of the statement. None when the parentheses don't close in what is read."""
+        limit = min(len(self.masked), at + EXPRESSION_MAX)
+        if self.masked[at:at + 1] == "(":
+            close = self.close_of(at, limit)
+            return None if close < 0 else self.filled(self.split(at + 1, close, ","))
+        end = LINE_END.search(self.masked, at, limit)
+        end = end.start() if end else limit
+        cut = TRAILER.search(self.masked, at, end)
+        return self.filled(self.split(at, cut.start() if cut else end, ","))
+
+    def perl_open(self, arguments):
+        """What Perl's open writes: open(FH, ">", path) and open(FH, ">path"); None for a read."""
+        if len(arguments) >= 3:
+            mode = self.values(arguments[1][0], arguments[1][1])
+            writes = any(value[0] == "text" and re.search(r">|\+<", value[1]) for value in mode)
+            return self.values(arguments[2][0], arguments[2][1]) if writes else None
+        start, end = self.trimmed(*arguments[1]) if len(arguments) == 2 else (0, 0)
+        spec = PERL_MODE.match(self.literal(start)[0]) if end and self.literals.get(start) == end else None
+        if not spec or spec.group(1) == "<":
+            return None
+        path = spec.group(2).strip()
+        if NAME.fullmatch(path) and path.startswith("$"):
+            return self.named(path, 1)
+        return [UNKNOWN] if re.search(r"[$@]", path) or not path else [("text", path, False)]
+
+    def targets(self, m):
+        """The values of the files that the call named at m (a match of WRITE_NAMES) writes; None when it is no write
+        call: a read, a call on another kind of object, a method of another class."""
+        before = self.masked[max(0, m.start() - 2):m.start()]
+        if before.endswith(("->", "::")):
+            return None
+        span = self.before(m.start() - 1) if before.endswith(".") else None
+        # \x00: a receiver that isn't read is some object, and none of the modules a row names.
+        held = self.masked[span[0]:span[1]] if span else "\x00" if before.endswith(".") else ""
+        writes = next((writes for receivers, names, writes in WRITE_CALLS[self.language]
+                       if names.fullmatch(m.group(1)) and receivers.fullmatch(held)), None)
+        if writes is None:
+            return None
+        arguments = self.arguments(m.end())
+        if arguments is None:
+            return [UNKNOWN]
+        if writes == "perl open":
+            return self.perl_open(arguments)
+        keys = [KEYWORD.match(self.masked, begin, end) for begin, end in arguments]
+        keywords = {key.group(1): (key.end(), argument[1]) for key, argument in zip(keys, arguments) if key}
+        positional = [argument for key, argument in zip(keys, arguments) if not key]
+
+        def nth(index, keyword=None):
+            return positional[index] if index < len(positional) else keywords.get(keyword)
+
+        def read(at):
+            return self.values(at[0], at[1]) if at else [UNKNOWN]
+
+        if writes == "receiver":
+            return read(span)
+        if writes == "path":
+            values = read(span)
+            return values + read(nth(0)) if any(value[0] == "text" and value[2] for value in values) else None
+        if writes in ("mode", "receiver mode"):
+            mode = nth(1 if writes == "mode" else 0, "mode")
+            if not (mode and any(value[0] == "text" and WRITE_MODE.fullmatch(value[1]) for value in read(mode))):
+                return None
+            return read(nth(0, "file") if writes == "mode" else span)
+        chosen = positional if writes == "all" else [nth(index) for index in writes]
+        return [value for at in chosen for value in read(at)] or [UNKNOWN]
+
+    def written(self):
+        """The values of every file the program's write calls write. UNKNOWN also stands for what the limits leave
+        unread: text past PROGRAM_MAX, calls past CALLS_MAX."""
+        found = [UNKNOWN] if self.cut else []
+        for count, m in enumerate(WRITE_NAMES[self.language].finditer(self.masked)):
+            if count >= CALLS_MAX:
+                return found + [UNKNOWN]
+            found += self.targets(m) or []
+        return found
+
+    def mentions(self):
+        """The paths the program may name: the command's operands, then its string literals that are written out."""
+        for operand in self.operands:
+            if operand:
+                yield operand
+        for start in self.literals:
+            body, plain = self.literal(start)
+            if plain and 0 < len(body) <= 1024 and "\n" not in body:
+                yield body
+
+
+def holds_project(folder):
+    """Whether the project is inside folder: a path that starts there may end in the project."""
+    folder = os.path.normpath(folder).rstrip(os.sep) + os.sep
+    return any((root + os.sep).startswith(folder) for root in (str(ROOT), real_path(str(ROOT))))
+
+
+def pattern_matches(name, left):
+    """Whether the shell pattern name (a path from the project's root with *, ? or [) matches a file or folder the
+    project has, one folder per component (** is *). It reads at most left[0] folder entries, a count the caller's
+    patterns share. Hidden names are not matched: ".*" is a regular expression far more often than a pattern, and it
+    would match the git directory. Nor is a component with more than two * or eight [: fnmatch's time grows with the
+    name's length to the power of the first number, and with the pattern's length times the second."""
+    folders, parts = [str(ROOT)], name.split("/")
+    for at, part in enumerate(parts):
+        found = []
+        for folder in folders:
+            if not GLOB_SIGN.search(part):
+                found += [os.path.join(folder, part)] if os.path.lexists(os.path.join(folder, part)) else []
+                continue
+            if part.count("*") > 2 or part.count("[") > 8:
+                continue
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        left[0] -= 1
+                        if left[0] < 0:
+                            return False
+                        if not entry.name.startswith(".") and fnmatch.fnmatchcase(entry.name, part):
+                            if at == len(parts) - 1:
+                                return True
+                            found.append(entry.path)
+            except OSError:   # no folder, or one this user can't list
+                pass
+        folders = found[:VALUES_MAX]
+    return bool(folders)
+
+
+def project_writes(program, label, cwd, look_up=True):
+    """Why a program the hooks read is refused for the project's files, as a list of one finding or none. A write
+    call's target is a path in the project, written out (the file need not exist: a new file is a change too). Or, with
+    look_up, a write call's target can't be worked out while the program or its command names a file or folder the
+    project has, by its path or by a pattern that matches one ("src/*.py"; one with a / or a . in it, so that a lone
+    * or a character class of a regular expression names nothing). That second reads the disk, so a program refused
+    already is spared it (look_up False): the refusal then still follows from the command alone."""
+    base = None if cwd == UNKNOWN_DIR or program.moves else cwd or str(ROOT)
+    unknown = False
+    for value in program.written():
+        if value == OUTSIDE:
+            continue
+        path = os.path.expanduser(value[1]) if value != UNKNOWN else ""
+        if path and not os.path.isabs(path) and base:
+            path = os.path.join(base, path)
+        if not os.path.isabs(path) or "\x00" in path:
+            unknown = True
+            continue
+        whole = value[0] == "text"
+        folder = path if whole or path.endswith(os.sep) else os.path.dirname(path)
+        if lexical_name(folder, cwd) is not None:
+            shown = (lexical_name(path, cwd) or ".") + ("" if whole else "/*" if path.endswith(os.sep) else "*")
+            return ["%s writes %s, a file of this project; use the Write/Edit tools so the gates see the change."
+                    % (label, shown)]
+        unknown = unknown or (not whole and holds_project(folder))
+    looked, listed = 0, [LISTED_MAX]
+    for mention in dict.fromkeys(program.mentions()) if unknown and look_up else ():
+        path = os.path.expanduser(mention)
+        if "\x00" in path or not (base or os.path.isabs(path)):
+            continue
+        path = os.path.normpath(os.path.join(base or os.sep, path))
+        name = lexical_name(path, cwd)
+        if name in (None, "."):
+            continue
+        reads_state("a program the command runs names paths the hooks look up in the project")
+        pattern = GLOB_SIGN.search(mention) and ("/" in mention or "." in mention)
+        if os.path.lexists(path) or (pattern and pattern_matches(name, listed)):
+            return ["%s writes a file the hooks can't work out, and names %s in this project; use the Write/Edit tools "
+                    "for the project's files so the gates see the change, or write out the path it writes."
+                    % (label, name)]
+        looked += 1
+        if looked >= NAMED_MAX:
+            break
+    return []
+
+
+def read_program(code, label, prog, cwd, operands=(), script=None, scratch=False):
+    """Why a program the hooks read is refused: code_findings, and a write to a file of the project unless the program
+    is refused already for the harness's own paths. scratch: a script from a temp folder is read for the project's
+    files only; such probes name backbone/ and write their own temp files."""
+    found = [] if scratch else code_findings(code, label)
+    if scratch or not (PROTECTED_MENTION.search(code) and CODE_WRITES.search(code)):
+        found += project_writes(Program(code, prog, operands, script), label, cwd, look_up=not found)
+    return found
+
+
+def only_expansions(text):
+    """Whether text is nothing but expansions ($X, ${X}, $(...), `...`): no part of it is written out."""
+    seen, i = False, 0
+    while i < len(text):
+        variable = SHELL_VARIABLE.match(text, i)
+        if text.startswith("$(", i):
+            i = closing_paren(text, i + 1) + 1
+        elif text[i] == "`":
+            close = text.find("`", i + 1)
+            i = len(text) if close < 0 else close + 1
+        elif variable:
+            i = variable.end()
+        elif text[i].isspace():
+            i += 1
+            continue
+        else:
+            return False
+        seen = True
+    return seen
+
+
+def echoed(prog, words, env):
+    """The text echo or printf writes for its words, as far as the hooks read it: the words (printf's format and its
+    arguments each on a line) with the variables the command set, and \\n and \\t as the characters they print. None
+    when it is all an expansion the hooks can't resolve."""
+    while prog == "echo" and words and re.fullmatch(r"-[neE]+", words[0]):
+        words = words[1:]
+    text = (" " if prog == "echo" else "\n").join(words)
+    texts = resolved_texts(text, env)
+    if texts is None and only_expansions(text):
+        return None
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t", "\\": "\\"}.get(m.group(1), m.group()),
+                  unmarked("\n".join(texts or [text])))
+
+
+SCRIPT_COPIERS = ("cp", "mv", "ln", "install", "rsync", "ditto")
+
+
+def note_written_scripts(scripts, segment, words, bodies, piped, cwd, env):
+    """Records in scripts what a command writes into the files it names, for the interpreter that runs one of them
+    later in the same command: {path: the text, or None for content the hooks can't read}. A heredoc or here-string
+    through cat or tee and the words of echo or printf are read; a copy, a move, a download, an edit in place and any
+    other program's output are not. Appending to a file the command didn't write first leaves what was there unread."""
+    command, redirects = redirections(words)
+    prog, operands = program(command), [word for word in command[1:] if not word.startswith("-")]
+    outputs = [(target, op in (">>", "&>>")) for op, target in redirects
+               if op in (">", ">>", ">|", "&>", "&>>") or (op == ">&" and not re.fullmatch(r"[0-9]*-?", target))]
+    text = None
+    if prog == "tee":
+        outputs += [(word, bool({"-a", "--append"} & set(command[1:]))) for word in operands]
+    elif prog in SCRIPT_COPIERS and len(operands) > 1:
+        outputs += [(target, False) for target in [operands[-1]] + [os.path.join(operands[-1], os.path.basename(word))
+                                                                   for word in operands[:-1]]]
+    elif prog == "dd":
+        outputs += [(word[3:], False) for word in command[1:] if word.startswith("of=")]
+    elif prog in OUTPUT_OPTIONS:
+        short, long_name = OUTPUT_OPTIONS[prog]
+        options = parse_options(command[1:], valued=short[1:], long_valued=(long_name,))[0]
+        outputs += [(target, False) for target in option_values(options, short, long_name)]
+    elif prog in ("sed", "gsed", "perl") and writes_files(command):
+        outputs += [(word, False) for word in operands]
+    if prog in ("cat", "tee") and not piped and not (prog == "cat" and [word for word in operands if word != "-"]):
+        text = bodies[-1] if bodies else next((target for op, target in redirects if op == "<<<"), None)
+    elif prog in ("echo", "printf") and outputs:
+        marked = redirections(command_words(shell_words(literal_marked(segment))[1]))[0]
+        text = echoed(prog, (marked if len(marked) == len(command) else command)[1:], env)
+    for target, appends in outputs:
+        fulls, unresolved = shell_path(target, cwd, env)
+        for full in [] if unresolved or target.startswith("/dev/") else fulls:
+            path = os.path.normpath(full)
+            earlier = scripts.get(path)
+            if appends:
+                scripts[path] = earlier + "\n" + text if isinstance(earlier, str) and text is not None else None
+            else:
+                scripts[path] = text
+
+
+def written_script(scripts, full):
+    """(whether the command has written the file at full, what it wrote there: text, or None when the hooks can't read
+    it), by the path as written or, where a symlink of this machine's is in the way, by its real path."""
+    path = os.path.normpath(full)
+    if path in scripts:
+        return True, scripts[path]
+    for other, text in scripts.items():
+        if real_path(other) == real_path(path):
+            reads_state("a path it names goes through a symlink on this machine")
+            return True, text
+    return False, None
+
+
+TEMP_FOLDERS = ("/tmp", "/var/tmp", "/var/folders", "/dev/shm")
+
+
+def scratch_script(word, full, cwd):
+    """The text of the script at full when it is a scratch file, else None: an existing regular file in a temp folder,
+    outside the project, and tracked by no repository of its own (a checkout under a temp folder is that repository's
+    code). The harness's own scripts and the files of this project are never read here: a program in a file of the
+    repository runs as the repository's code, which the gates and the judge check."""
+    real, root = real_path(full), real_path(str(ROOT))
+    folders = {real_path(folder) for folder in (tempfile.gettempdir(), os.environ.get("TMPDIR")) + TEMP_FOLDERS
+               if folder}
+    if (lexical_name(full, cwd) is not None or real == root or real.startswith(root + os.sep)
+            or not any(real.startswith(folder + os.sep) for folder in folders)
+            or engine_script(word) or install_path(full, cwd)):
+        return None
+    reads_state("it runs a script in a temp folder, which the hooks read from this machine's disk")
+    folder, name = os.path.split(real)
+    try:
+        if not os.path.isfile(real) or git("-C", folder, "ls-files", "--error-unmatch", "--", name).strip():
+            return None
+        with open(real, "rb") as handle:
+            return handle.read(PROGRAM_MAX + 1).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def script_findings(prog, word, full, operands, cwd, scripts):
+    """The problems with the script file an interpreter runs: one the same command wrote is read as the program it is,
+    or refused when the hooks can't read what was written; a scratch script is read from the disk."""
+    name = os.path.basename(full)
+    wrote, text = written_script(scripts, full)
+    if wrote and text is None:
+        return ["It runs %s, which this command writes in a way the hooks can't read (a copy, a move, a download, an "
+                "edit in place or another program's output): write the script with a heredoc (cat > %s <<'EOF'), "
+                "which they read." % (word, name)]
+    if wrote:
+        return read_program(text, "The %s script this command writes (%s)" % (prog, name), prog, cwd, operands, full)
+    text = scratch_script(word, full, cwd)
+    if text is None:
+        return []
+    return read_program(text, "The %s script %s" % (prog, word), prog, cwd, operands, full, scratch=True)
+
+
+def interpreter_findings(prog, segment, words, bodies, cwd, env, scripts):
+    """The problems with the programs an interpreter command runs, as the hooks read them: its inline code (-c, -e)
+    with the variables the command set resolved, the heredoc or literal here-string it reads its program from, the
+    script the same command wrote, and a scratch script. A program in a file of the repository is not read: it runs as
+    the repository's code. An argument or a stdin that is data to a script is checked as before, by code_findings."""
+    command, redirects = redirections(words)
+    marked = redirections(command_words(shell_words(literal_marked(segment))[1]))[0]
+    marked = marked if len(marked) == len(command) else command
+    flag = next((f for f in ("-c", "-e", "-pe", "-ne") if f in command[:-1]), None)
+    script = script_operand(command)
+    runs_script = bool(script) and (flag is None or command.index(script, 1) < command.index(flag))
+    last = (command.index(script, 1) if runs_script else command.index(flag) + 1 if flag
+            else command.index("-") if "-" in command else len(command))
+    operands = [unmarked(texts[0]) if texts and len(texts) == 1 else None
+                for texts in (resolved_texts(word, env) for word in marked[last + 1:])]
+    found = []
+    if flag:
+        code = marked[command.index(flag) + 1]
+        texts = resolved_texts(code, env)
+        if texts is None and only_expansions(code) and not runs_script:
+            return [HIDDEN_PROGRAM_REFUSAL % prog]
+        for text in map(unmarked, dict.fromkeys([code] + (texts or []))):
+            label = "That %s one-liner" % prog
+            found += code_findings(text, label) if runs_script else read_program(text, label, prog, cwd, operands)
+    from_stdin = flag is None and script == ""
+    for text in bodies + [target for op, target in redirects if op == "<<<" and from_stdin]:
+        label = "That %s script" % prog
+        found += read_program(text, label, prog, cwd, operands) if from_stdin else code_findings(text, label)
+    if runs_script and "\x00" not in script:
+        fulls, unresolved = shell_path(script, cwd, env)
+        if not unresolved and len(fulls) == 1:
+            found += script_findings(prog, script, fulls[0], operands, cwd, scripts)
+    return found
+
+
 # The commands only the user, CI, an agent factory or an Orca automation's precheck runs. Their dry runs (where they
 # have one) change nothing.
 USER_COMMANDS = ("write-reconcile", "run", "orca", "orca-nightly", "snapshot", "linear", "intake", "delivery-record",
@@ -3513,9 +4285,12 @@ def trap_action(words):
     return rest[0] if len(rest) >= 2 and rest[0] != "-" else None
 
 
-def segment_findings(found, segment, op, words, index, segments, cwd, dirs, depth, env, functions, assignments=()):
+def segment_findings(found, segment, op, words, index, segments, cwd, dirs, depth, env, functions, assignments=(),
+                     bodies=(), scripts=None):
     """Adds to found the problems with one command of a segment (words, its command word expanded); returns the
-    directory the commands after it run in."""
+    directory the commands after it run in. bodies: the heredocs the segment reads; scripts: what the command has
+    written into files so far (note_written_scripts)."""
+    scripts = {} if scripts is None else scripts
     prog = program(words)
     if prog in ("cd", "pushd"):
         target = next((w for w in words[1:] if not w.startswith("-")), os.path.expanduser("~"))
@@ -3533,7 +4308,7 @@ def segment_findings(found, segment, op, words, index, segments, cwd, dirs, dept
         else:
             args = [(resolved_texts(w, env) or [w])[0] if re.search(r"[$`]", w) else w for w in words[1:]]
             found.extend(shell_findings(functions[prog], cwd, depth + 1, dict(env, **positional_env(args)),
-                                        functions))
+                                        functions, scripts))
     found.extend(config_findings(segment, words, cwd, env, assignments))
     found.extend(nested_session_findings(words, assignments, env))
     producer = shell_words(segments[index - 1][0])[1] if index > 0 and segments[index - 1][1] == "|" else None
@@ -3596,14 +4371,13 @@ def segment_findings(found, segment, op, words, index, segments, cwd, dirs, dept
         # eval and a trap run their commands in this shell, with its variables; sh -c starts another.
         inner_env = None if prog.lower() in SHELLS else env
         for text in texts or []:
-            found.extend(shell_findings(unmarked(text), cwd, depth + 1, inner_env, functions))
+            found.extend(shell_findings(unmarked(text), cwd, depth + 1, inner_env, functions, scripts))
     elif prog in INTERPRETERS or RUNTIMES.fullmatch(prog):
-        flag = next((f for f in ("-c", "-e", "-pe", "-ne") if f in words), None)
-        if flag and words.index(flag) + 1 < len(words):
-            found.extend(code_findings(words[words.index(flag) + 1], "That %s one-liner" % prog))
+        found.extend(interpreter_findings(prog, segment, words, list(bodies), cwd, env, scripts))
     at = runs_unknown_runner(words)
     if at is not None and depth < 3 and names_protected(words[at:], cwd, env):
-        found.extend(shell_findings(" ".join(shlex.quote(w) for w in words[at:]), cwd, depth + 1, env, functions))
+        found.extend(shell_findings(" ".join(shlex.quote(w) for w in words[at:]), cwd, depth + 1, env, functions,
+                                    scripts))
     if (prog in SQL_CLIENTS or any(w in SQL_CLIENTS for w in words[:6])) and DELETE_ALL.search(segment):
         found.append("DELETE without a WHERE clause removes every row.")
     if prog in ("curl", "wget") and op == "|" and index + 1 < len(segments):
@@ -3612,9 +4386,10 @@ def segment_findings(found, segment, op, words, index, segments, cwd, dirs, dept
     return cwd
 
 
-def shell_findings(command, cwd=None, depth=0, env=None, functions=None):
+def shell_findings(command, cwd=None, depth=0, env=None, functions=None, scripts=None):
     """Blocking problems with a shell command, beyond the @bash guardrail rules. env and functions are the variables
-    and functions the shell running it has (a function's call passes its own)."""
+    and functions the shell running it has (a function's call passes its own); scripts is what the command has written
+    into files so far, for the interpreter that runs one of them."""
     found = []
     command, bodies = split_heredocs(command)
     functions = dict(functions or {}, **function_bodies(command))
@@ -3623,7 +4398,11 @@ def shell_findings(command, cwd=None, depth=0, env=None, functions=None):
             found.extend(shell_findings(inner, cwd, depth + 1, functions=functions))
     segments = split_segments(command)
     env, dirs = dict(env or {}), []   # what the command itself assigns, and pushd's stack
+    scripts, taken = {} if scripts is None else scripts, 0
     for index, (segment, op) in enumerate(segments):
+        # split_heredocs took the bodies line by line, in the order the segments open them.
+        opened = sum(len(HEREDOC.findall(line)) for line in segment.split("\n"))
+        own, taken = [body for _, body in bodies[taken:taken + opened]], taken + opened
         assignments, words = shell_words(segment)
         for assignment in assignments:
             if SETTING_ASSIGNMENT.match(assignment):
@@ -3638,12 +4417,13 @@ def shell_findings(command, cwd=None, depth=0, env=None, functions=None):
             continue
         for words in filter(None, variants):
             cwd = segment_findings(found, segment, op, words, index, segments, cwd, dirs, depth, env, functions,
-                                   assignments)
+                                   assignments, own, scripts)
+            note_written_scripts(scripts, segment, words, own, index > 0 and segments[index - 1][1] == "|", cwd, env)
     for opening, body in bodies:
         _, words = shell_words(split_segments(opening)[0][0] if split_segments(opening) else "")
         prog = program(words)
         if prog in SHELLS and depth < 3:
-            found.extend(shell_findings(body, cwd, depth + 1))
+            found.extend(shell_findings(body, cwd, depth + 1, scripts=scripts))
         elif prog in INTERPRETERS or RUNTIMES.fullmatch(prog):
             found.extend(code_findings(body, "That %s script" % prog))
         elif any(client in opening for client in SQL_CLIENTS) and DELETE_ALL.search(body):

@@ -93,6 +93,10 @@
   now say that 0.32.0 implemented them (#101); ADR-011 and ADR-017 stay Proposed. The README's Signals bullet says an
   issue-tracker ticket instead of naming one, and its documentation table no longer lists the `triple` pack; the pack
   and its page are unchanged. No behaviour changed.
+- **The command guard is harder on interpreter writes.** The shell checks read the programs interpreters run for
+  writes to the project's files and refuse those: the change goes through Write or Edit, where the gates see it.
+  Programs that only read, or that write outside the project, run as before. `backbone/HOOKS.md` has the rule. Tests:
+  `tests/test-interpreter-writes.py`.
 
 ## 0.32.0 (2026-11-27)
 
