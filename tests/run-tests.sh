@@ -94,6 +94,7 @@ machine-guard|machine guard: what counts as enrolled, the plugin's own check, on
 thin-install|thin init, pin and pre-commit shim (ADR-001)
 properties|properties: a plugin agent gets its role's decisions (needs hypothesis)
 code-fingerprint|same-size edits within an index write's second or keeping the mtime; untracked, ignored, force-added files
+review-substance|a short or unread pass is not recorded: evidence per criterion, a look at the change in the transcript
 sandbox-evidence|receipt: the sandbox each judge pass ran in, and the runner's sandbox backend (ADR-003)
 sandbox-gate|the sandbox each Change-Class needs, at start, finish, verify and run (ADR-003; properties need hypothesis)
 sandbox-external|the external sandbox backend: the wrapper's verbs and report, no secret on argv, the user-only settings (ADR-003; properties need hypothesis)

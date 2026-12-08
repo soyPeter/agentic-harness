@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **A short or unread pass is not recorded.** The workflow said to treat a short or unread review as a failed round,
+  but the judge's and the reviewers' recorders recorded a pass whatever its substance.
+  - **Short** (the judge). A pass is short when an acceptance criterion of the spec has no `evidence` line in the
+    report's `criteria`. The judge's instructions already ask for evidence with every `met: true`.
+  - **Unread** (the judge and every review lens). A pass is unread when the agent's own transcript shows no look at
+    the change: no call that ran and is a Read or Grep of a changed file, a Bash command that only reads files and
+    names one, or a `git diff`, a `git show` or a `git log -p`, whatever assignment or runner it starts with
+    (`GIT_PAGER=cat`, `timeout 60`). A diff or show that prints none of the change's lines (`--stat`, `--name-only`,
+    `--raw`, `--quiet`, `-s` and the like, without `-p`) is no look. The changed files are the receipt's CHANGED
+    outside `backbone/`. A session that plays the role through `HARNESS_ROLE`, as every role does under the
+    coordinator, is checked on its own transcript, the session's.
+  - **The refusal.** Like a pass over an untracked file, nothing is recorded. The recorder logs a `verdict-refused`
+    event with `short` (the AC ids) and `unread` (the changed files, at most 10), names them in its message and says
+    to run the judge, or that lens's review, again. For the judge this happens before it runs `HARNESS_TEST_CMD`. A
+    `fail` is recorded as before, and `HARNESS_JUDGE_GATE="off"` turns both checks off.
+  - **Limits.** The unread check needs the agent's whole transcript in Claude Code's format (a subagent's own, or the
+    session's without the subagent entries older Claude Code versions kept in it). It does not run for Codex and
+    OpenCode, without a transcript file, for one longer than 8 MiB or without an assistant entry, or when nothing
+    outside `backbone/` changed. Report length, the number of findings and the summary are not measured: an
+    honest pass on a one-line docs change has no findings and a one-line summary.
+  - **Agents and docs.** The judge and the reviewer are told what is refused. `8-WORKFLOW.md`, `HOOKS.md` and ADR-008's
+    judge-round hygiene amendment say the recorder enforces the rule.
+  - **Tests.** New `tests/test-review-substance.py`.
 - **Every refusal and permission denial is recorded, and a rephrased refusal is refused.** In a supervised pilot,
   agents retried refused or denied commands in another spelling or through the Read tool, and their final messages
   named 10 of 14 permission denials.
