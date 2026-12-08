@@ -102,10 +102,10 @@ plugin-packaging|plugin manifests and OpenCode adapter (ADR-001)
 thin-regressions|thin: skill overrides, rule provenance and CI engine assets
 factory-contract|the factory contract: versioned JSON fields, events, outward writes, the per-task run lock (ADR-008)
 no-merge-profile|the no-merge profile: every merge path, per profile in harness.conf and the environment (ADR-008)
+orca-assembly|orca --merge: the tests run on the combined code before a task reaches a base that moved (ADR-013)
 task-budget|the per-task spend cap: the ledger across resumes, the proxy's refusal, cost on the receipt (ADR-008; properties need hypothesis)
 intake|intake: provenance, dedupe, the trusted-sender verdict, request text as data (ADR-008; properties need hypothesis)
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
-orca-assembly|orca --merge: the tests run on the combined code before a task reaches a base that moved (ADR-013)
 denials|refusals, permission denials and rephrasings: event log, transcript sweep, rephrase refusal, report, receipt
 delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
 agent-hooks|agents' own hooks record verdicts and keep write scopes
