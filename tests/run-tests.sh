@@ -107,6 +107,7 @@ intake|intake: provenance, dedupe, the trusted-sender verdict, request text as d
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
 denials|refusals, permission denials and rephrasings: event log, transcript sweep, rephrase refusal, report, receipt
 delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
+usage-fallback|a judge or review round that ends at a usage limit runs again on another model family, or is escalated
 agent-hooks|agents' own hooks record verdicts and keep write scopes
 agent-config|the agent CLIs' own configuration: agents can't change it, a setting that turns the harness off is an error, hooks run python3 -I
 admission|third-party bundles: admission records, revocation, skills that run as they load (ADR-006; properties need hypothesis)
