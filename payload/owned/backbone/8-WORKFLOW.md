@@ -4,7 +4,7 @@ Harness-owned. Project-specific additions go in `7-CONVENTIONS.md` under "Defini
 
 ## Orchestration loop
 
-The main session orchestrates; the role agents do the work. Give each agent a self-contained request (task id plus anything not already in `backbone/`), because each one starts with a fresh context.
+The main session orchestrates; the role agents do the work. Give each agent a self-contained request (task id plus anything not already in `backbone/`), because each one starts with a fresh context. `harness.py next <id> --json` says what the task needs next. When its answer has `answers`, they are the user's replies to the task's escalations: pass them to the agent that does the step.
 
 ### Phase 1: Define
 

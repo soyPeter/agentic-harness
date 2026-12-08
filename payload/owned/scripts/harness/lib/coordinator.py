@@ -40,7 +40,8 @@ INSTRUCTIONS = {
     "answer": "Answer the griller's open questions on backbone/specs/{task}.md from backbone/ and, when it is on, the "
               "knowledge source. Apply the recommendation of each question marked apply as written, without escalating it. "
               "Record each answer, and each applied recommendation, under Assumptions with its source; leave what "
-              "the sources don't settle as an open question and escalate it. The questions: {detail}",
+              "the sources don't settle as an open question and escalate it as Constraints says, with the answer you "
+              "recommend. The questions: {detail}",
     "test": "Write the acceptance tests for task {task} from its approved spec (HARNESS_ACCEPTANCE_PATHS). The "
             "harness records them.",
     "implement": "Implement task {task} from its approved spec, loading the skills it needs.",
@@ -85,8 +86,12 @@ Ownership: you orchestrate; delegate the work to the `{role}` agent (Claude Code
 hold that agent to its role and refuse what the gates don't allow: never work around a refusal.
 Constraints: follow AGENTS.md. Do only this step. Don't start other tasks, don't mark the task [x] and don't commit;
 the coordinator does that. If you need an answer that backbone/ and the knowledge source don't give, ask the
-coordinator (orca orchestration ask) instead of guessing. If a human must decide, run
-python3 scripts/harness/lib/harness.py escalate {task} --reason "<what and why>" and report it.
+coordinator (orca orchestration ask) instead of guessing. Only these kinds of decision go to a person: {kinds}.
+For one of them run this and report it:
+python3 scripts/harness/lib/harness.py escalate {task} --kind <kind> --reason "<the question and why>" \
+--recommended "<the answer you would give>"
+Anything else is yours to decide: with another kind, `escalate` records your recommended answer as the decision and
+doesn't park the task.
 Observable acceptance: `python3 scripts/harness/lib/harness.py next {task}` no longer says "{step}"{role_note}.
 Report with worker_done: --outcome succeeded when the step is done, failed when it couldn't be."""
 
@@ -97,7 +102,11 @@ The question: {question}
 Target: backbone/specs/{task}.md.
 Change: have the `{role}` agent answer it from backbone/ and, when it is on, the read-only knowledge source. A clear
 answer goes into the spec under Assumptions with its source (`backbone/...` or `vault:<path>`). If the sources don't
-settle it clearly, don't guess: run python3 scripts/harness/lib/harness.py escalate {task} --reason "<the question>".
+settle it clearly, don't guess. If a person must decide it (only these kinds of decision go to one: {kinds}), run:
+python3 scripts/harness/lib/harness.py escalate {task} --kind <kind> --reason "<the question>" \
+--recommended "<the answer you would give>"
+Anything else the agent decides: with another kind, `escalate` records the recommended answer as the decision and
+doesn't park the task, and that decision is the answer.
 Ownership: delegate to the `{role}` agent (Claude Code: Task tool, subagent_type "{role}"; Codex: the custom agent
 "{role}"; OpenCode: the subagent tool). Only the spec may change.
 Observable acceptance: the answer is in the spec with its source, or the task is escalated.
@@ -345,7 +354,7 @@ class Coordinator(object):
             key = (name, step.get("role"))
             info["steps"].append(key)
             if info["steps"].count(key) > self.opts.get("max_repeats", 3):
-                self.harness(info["path"], "escalate", task, "--kind", "coordinator", "--reason",
+                self.harness(info["path"], "park", task, "--kind", "coordinator", "--reason",
                              "the %s step came back %d times without progress" % (name, info["steps"].count(key)),
                              "--needed", "a look at the task's verdicts and the workers' transcripts")
                 info["outcome"] = "escalated (no progress at %s)" % name
@@ -360,7 +369,7 @@ class Coordinator(object):
                 self.log("orca: task %s: done on its branch, not yet on the base; merging" % task)
                 return self.merge(task)
             if name == "delivery-failed":
-                self.harness(info["path"], "escalate", task, "--kind", "coordinator", "--reason",
+                self.harness(info["path"], "park", task, "--kind", "coordinator", "--reason",
                              "delivery failed (%s): %s" % (step.get("delivery"), json.dumps(step.get("findings"),
                                                                                          ensure_ascii=False)[:800]),
                              "--needed", step.get("needed") or "a fix task for each finding")
@@ -395,7 +404,7 @@ class Coordinator(object):
                     # rather than asking again and again.
                     why = (approved.stdout + approved.stderr).strip()
                     self.log("orca: task %s: approve refused: %s" % (task, why[:400]))
-                    self.harness(info["path"], "escalate", task, "--kind", "approval", "--reason",
+                    self.harness(info["path"], "park", task, "--kind", "approval", "--reason",
                                  "policy approval refused the spec: %s" % why[:800],
                                  "--needed", "the spec fixed (or the user's Approved-by: line)")
                     info["outcome"] = "escalated (approve refused)"
@@ -416,20 +425,22 @@ class Coordinator(object):
                 # Only a worker that reported success and changed nothing; one that crashed may succeed if restarted.
                 if step.get("progress") and dispatched == info.get("last_dispatch") \
                         and info.get("last_outcome") == "succeeded":
-                    self.harness(info["path"], "escalate", task, "--kind", "coordinator", "--reason",
+                    self.harness(info["path"], "park", task, "--kind", "coordinator", "--reason",
                                  "the %s worker changed nothing (%s): the task is back at that step with the same files"
                                  % (name, step["role"]),
                                  "--needed", "a look at the worker's transcript: starting it again would repeat it")
                     info["outcome"] = "escalated (no progress at %s)" % name
                     return False
                 info["last_dispatch"] = dispatched
+                info["answers"] = step.get("answers")
                 detail = json.dumps(step.get("lenses") or step.get("questions") or step.get("problems")
                                     or step.get("brief")
                                     or step.get("findings") or step.get("reason") or "", ensure_ascii=False)[:4000]
                 spec = WORKER_SPEC.format(task=task, title=info["title"], step=name, role=step["role"],
+                                          kinds=self.opts["escalation_kinds"],
                                           instruction=INSTRUCTIONS[name].format(task=task, detail=detail),
                                           role_note=" (for the finish step: the scribe has recorded the task)"
-                                          if name == "finish" else "")
+                                          if name == "finish" else "") + self.opts["answers_note"](info["answers"])
                 self.start_worker(task, spec, step["role"], "step", {"step": name})
                 return True
             info["outcome"] = "stopped at an unknown step: %s" % name
@@ -505,9 +516,10 @@ class Coordinator(object):
         if entry.get("step") == "answer" and queue:
             role, questions = queue.pop(0)
             spec = WORKER_SPEC.format(task=task, title=self.tasks[task]["title"], step="answer", role=role,
+                                      kinds=self.opts["escalation_kinds"],
                                       instruction=INSTRUCTIONS["answer"].format(
                                           task=task, detail=json.dumps(questions, ensure_ascii=False)[:4000]),
-                                      role_note="")
+                                      role_note="") + self.opts["answers_note"](self.tasks[task].get("answers"))
             self.start_worker(task, spec, role, "step", {"step": "answer"})
             return
         if not self.advance(task):
@@ -524,7 +536,8 @@ class Coordinator(object):
         role = "architect" if re.search(r"(?i)\b(ADR|architecture|design|module|layer|interface)", question) \
             else "analyst"
         spec = ANSWER_SPEC.format(task=task, title=self.tasks[task]["title"], asker=self.active[asker]["role"],
-                                  question=question, role=role)
+                                  question=question, role=role, kinds=self.opts["escalation_kinds"]) \
+            + self.opts["answers_note"](self.tasks[task].get("answers"))
         self.start_worker(task, spec, role, "answer", {"question": message["id"]})
 
     # ----------------------------------------------------------------- main loop
@@ -597,7 +610,7 @@ class Coordinator(object):
                     if not self.advance(task):
                         self.start_next()
                     continue
-                self.harness(self.tasks[task]["path"], "escalate", task, "--kind", "coordinator", "--reason",
+                self.harness(self.tasks[task]["path"], "park", task, "--kind", "coordinator", "--reason",
                              "the %s worker (%s) failed: %s" % (entry["role"], self.agent_for(entry["role"]), why),
                              "--class", "tool_timeout", "--needed", "a look at that agent in this worktree (trust, login, configuration)")
                 self.tasks[task]["outcome"] = "escalated (%s worker failed: %s)" % (entry["role"], why)
@@ -772,6 +785,7 @@ class Coordinator(object):
                  % (task, base, ", ".join(remaining[:5])))
         spec = WORKER_SPEC.format(
             task=task, title=info["title"], step="integrate", role="implementer", role_note="",
+            kinds=self.opts["escalation_kinds"],
             instruction=("This task is done, but its branch now conflicts with %s, which gained other tasks' work in "
                          "the same files. A merge is in progress in this worktree. Resolve the conflict markers in "
                          "these files only: %s. Keep both sides' behaviour, this task's and the base's (each side's "
@@ -808,7 +822,7 @@ class Coordinator(object):
 
     def escalate_integration(self, task, why):
         info = self.tasks[task]
-        self.harness(info["path"], "escalate", task, "--kind", "integration", "--reason",
+        self.harness(info["path"], "park", task, "--kind", "integration", "--reason",
                      "task %s is done but can't be merged: %s" % (task, why),
                      "--needed", "a person to integrate the task's branch with the base")
         info["outcome"] = "done; not merged: %s (escalated)" % why

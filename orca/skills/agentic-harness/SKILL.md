@@ -54,8 +54,12 @@ needs `HARNESS_AUTONOMY="autonomous"` in `backbone/harness.conf`, which only the
 5. **Questions get answers with a source.** When a worker asks you something, start an analyst worker (an architect
    worker for design questions) to answer from `backbone/` and the knowledge source and record it in the spec under
    Assumptions with its source. Reply with where the answer is. A chat answer alone doesn't count.
-6. **Escalate what the sources don't settle.** `python3 scripts/harness/lib/harness.py escalate <id> --reason "..."`
-   parks the task for the user. Never clear a `BLOCKED` note or resolve an escalation yourself.
+6. **Escalate only what a person must decide.** `python3 scripts/harness/lib/harness.py escalate <id> --kind <kind>
+   --reason "..." --recommended "<the answer you would give>"` parks the task for the user when the kind is
+   `credentials`, `spending`, `live-infrastructure`, `irreversible`, `product` or `approval`. Anything else the asker
+   decides: with another kind, `escalate` records the recommended answer as the decision and parks nothing. Never
+   clear a `BLOCKED` note or resolve an escalation yourself. When `next` returns `answers`, they are the user's
+   replies to the task's escalations: put them in the worker's spec.
 7. **Permission prompts belong to the user.** If a worker waits at a permission or trust prompt in its terminal,
    tell the user. Don't answer it for them.
 8. **One worktree per task** when tasks run in parallel; each has its own `3-TASKS.md`. Merge finished tasks into

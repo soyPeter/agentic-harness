@@ -107,6 +107,7 @@ intake|intake: provenance, dedupe, the trusted-sender verdict, request text as d
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
 denials|refusals, permission denials and rephrasings: event log, transcript sweep, rephrase refusal, report, receipt
 delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
+escalation-kinds|escalate parks for six kinds of decision with a recommended answer and decides the rest; the user's reply reaches next and the prompt; park (properties need hypothesis)
 agent-hooks|agents' own hooks record verdicts and keep write scopes
 agent-config|the agent CLIs' own configuration: agents can't change it, a setting that turns the harness off is an error, hooks run python3 -I
 admission|third-party bundles: admission records, revocation, skills that run as they load (ADR-006; properties need hypothesis)
@@ -1318,9 +1319,9 @@ contains "state lists every task" "8.2" "$($AH state)"
 expect 0 "state --json parses" python3 -c 'import json,sys; json.loads(sys.argv[1])["tasks"]' "$($AH state --json)"
 printf '#!/bin/sh\necho "$@" >> "%s/orca-calls"\necho "{}"\n' "$WORK" > "$WORK/fake-orca"; chmod +x "$WORK/fake-orca"
 auto_spec 8.3 ""
-HARNESS_ORCA_RUN=run-1 HARNESS_ORCA_BIN="$WORK/fake-orca" $AH escalate 8.3 --reason "needs a product decision" >/dev/null
+HARNESS_ORCA_RUN=run-1 HARNESS_ORCA_BIN="$WORK/fake-orca" $AH escalate 8.3 --kind product --reason "needs a product decision" --recommended "keep today's behaviour" >/dev/null
 contains "escalate also tells the Orca coordinator" "orchestration send --run run-1 --type escalation" "$(cat "$WORK/orca-calls" 2>/dev/null)"
-$AH escalate 8.3 --reason "again, outside Orca" >/dev/null
+$AH escalate 8.3 --kind product --reason "again, outside Orca" --recommended "keep today's behaviour" >/dev/null
 [ "$(grep -c "orchestration send" "$WORK/orca-calls")" -eq 1 ] && ok "outside Orca nothing is sent" || bad "outside Orca nothing is sent"
 expect 0 "the Codex and OpenCode agents are generated from the Claude Code ones" python3 "$HARNESS/tools/gen_agents.py" --check
 for f in .codex/hooks.json .codex/agents/judge.toml .codex/rules/harness.rules .opencode/plugins/harness.js .opencode/agents/griller.md; do
@@ -2125,7 +2126,8 @@ printf '%s\n=====\n' "$prompt" >> ".git/prompts-$task.txt"
 case "$task" in
   4.1) sed -i.bak "s/^- \[ \] \*\*Task 4.1/- [x] **Task 4.1/" backbone/3-TASKS.md && rm -f backbone/3-TASKS.md.bak
        echo "done" > "out-4.1.txt"; git add -A; HARNESS_VERIFY=off git commit -qm "feat: task 4.1" ;;
-  4.2) python3 scripts/harness/lib/harness.py escalate 4.2 --reason "needs a product decision" ;;
+  4.2) python3 scripts/harness/lib/harness.py escalate 4.2 --kind product --reason "needs a product decision" \
+         --recommended "keep the current behaviour" ;;
   4.3) : ;;
   4.4) sleep 5 ;;
   4.5) mkdir -p .git/harness && touch .git/harness/STOP ;;
@@ -2191,7 +2193,7 @@ contains "run: the timed-out task is escalated" "escalated    task 4.4" "$out"
 contains "run: the kill switch stops the run before the next task" "halted by" "$out"
 lacks "run: no task runs after the kill switch" "task 4.6 attempt" "$out"
 rm -f "$R/.git/harness/STOP"
-python3 "$R/scripts/harness/lib/harness.py" escalate 4.5 --reason "test fixture: pulls the kill switch" >/dev/null
+python3 "$R/scripts/harness/lib/harness.py" park 4.5 --kind runner --reason "test fixture: pulls the kill switch" >/dev/null
 expect 2 "agents cannot start the runner" hook "$R" pre-tool-use "$(bash_json 'python3 scripts/harness/lib/harness.py run')"
 hook "$R" pre-tool-use "$(bash_json 'git commit -n -m x')" >/dev/null 2>&1
 out=$(python3 "$R/scripts/harness/lib/harness.py" report)
@@ -2615,7 +2617,7 @@ M="$WORK/comments"
 new_repo "$M"
 "$HARNESS/bootstrap.sh" "$M" --name comments >/dev/null
 printf -- '- [ ] **Task 1.1: Real task** (spec: backbone/specs/1.1.md)\n' >> "$M/backbone/3-TASKS.md"
-python3 "$M/scripts/harness/lib/harness.py" escalate 1.1 --reason "test" >/dev/null
+python3 "$M/scripts/harness/lib/harness.py" escalate 1.1 --kind product --reason "test" --recommended "test" >/dev/null
 contains "escalate marks the real task line" "Task 1.1: Real task** (spec: backbone/specs/1.1.md) — BLOCKED" "$(cat "$M/backbone/3-TASKS.md")"
 lacks "escalate never touches the template's example in the comment" "<title>** (spec: backbone/specs/1.1.md) — BLOCKED" "$(cat "$M/backbone/3-TASKS.md")"
 expect 0 "the harness writes no __pycache__ into the project" test ! -d "$M/scripts/harness/lib/__pycache__"
@@ -2866,11 +2868,11 @@ for id in 10.1 10.2 10.3; do
           ljudge $id fail; ljudge $id pass ;;
     10.3) ljudge $id fail ;;
   esac
-  if [ $id = 10.3 ]; then $LH escalate 10.3 --kind runner --reason "stalled" >/dev/null; continue; fi
+  if [ $id = 10.3 ]; then $LH park 10.3 --kind runner --reason "stalled" >/dev/null; continue; fi
   HARNESS_SPEC_GATE=off expect 0 "fixture: task $id finishes" hook "$L" pre-tool-use "$(edit_json "$LT" "- [WIP] **Task $id:" "- [x] **Task $id:")"
   lmark $id x
 done
-$LH escalate 10.2 --kind runner --reason "stalled earlier" >/dev/null
+$LH park 10.2 --kind runner --reason "stalled earlier" >/dev/null
 HARNESS_HOOK_SLOW=0.0001 hook "$L" post-tool-use "$(bash_json 'ls')" >/dev/null
 out=$($LH report)
 contains "report: first-pass judge rate" "first-pass judge rate: 1 of 3 task(s) (33%)" "$out"
@@ -3088,9 +3090,9 @@ echo "the user's own edit" >> "$V/backbone/2-PLANNING.md"
 hook "$V" pre-tool-use "$(bash_json 'ls')" >/dev/null
 out=$(hook "$V" post-tool-use "$(bash_json 'ls')")
 lacks "supervised: an edit made between commands is not reported" "changed during" "$out"
-hook "$V" pre-tool-use "$(bash_json 'python3 scripts/harness/lib/harness.py escalate 1.2 --reason r')" >/dev/null
-$VH escalate 1.2 --reason r >/dev/null
-out=$(hook "$V" post-tool-use "$(bash_json 'python3 scripts/harness/lib/harness.py escalate 1.2 --reason r')")
+hook "$V" pre-tool-use "$(bash_json 'python3 scripts/harness/lib/harness.py escalate 1.2 --kind product --reason r --recommended a')" >/dev/null
+$VH escalate 1.2 --kind product --reason r --recommended a >/dev/null
+out=$(hook "$V" post-tool-use "$(bash_json 'python3 scripts/harness/lib/harness.py escalate 1.2 --kind product --reason r --recommended a')")
 lacks "supervised: the harness's own writes during a command are not reported" "changed during" "$out"
 hook "$V" pre-tool-use "$(bash_json 'make docs')" >/dev/null
 echo "x" >> "$V/backbone/4-KNOWLEDGE.md"
@@ -3370,7 +3372,7 @@ lacks "plain style leaves the wording alone" "EARS" "$(cd "$TR" && HARNESS_REQ_S
 contains "doctor flags an unknown requirement style" "HARNESS_REQ_STYLE must be one of plain|ears" "$(cd "$TR" && HARNESS_REQ_STYLE=gherkin $TH doctor 2>&1)"
 
 section "failure taxonomy and the flywheel"
-esc() { (cd "$TR" && $TH escalate "$@" 2>&1); }
+esc() { (cd "$TR" && $TH park "$@" 2>&1); }
 esc 9.3 --kind coordinator --reason "the implementer worker (claude) failed: startup timed out" >/dev/null
 e=$(cat "$TR/backbone/escalations.md")
 contains "an escalation is classified" "- Class: tool_timeout" "$e"
@@ -3385,13 +3387,14 @@ esc 9.5 --kind "judge failed 2 times" --reason "AC-9.5-1 not met" >/dev/null
 esc 9.5 --kind approval --reason "the spec involves payments" >/dev/null
 esc 9.5 --kind runner --reason "attempt 2 changed nothing: the task is still at step fix" >/dev/null
 esc 9.5 --kind "griller failed 3 times" --reason "REQ-9.5-1 contradicts ADR-002" >/dev/null
-esc 9.5 --reason "Which currency does the export use?" >/dev/null
+(cd "$TR" && $TH escalate 9.5 --kind product --reason "Which currency does the export use?" --recommended "EUR") >/dev/null
 esc 9.5 --kind runner --reason "the agent said: what now" --class invalid_args >/dev/null
 e=$(cat "$TR/backbone/escalations.md")
 for cls in failed_test permission_denied unchanged_repeat contradictory_req missing_context invalid_args; do
   contains "escalations are classed $cls" "- Class: $cls" "$e"
 done
-contains "escalate refuses an unknown class" "--class must be one of" "$(esc 9.5 --reason x --class gremlins)"
+contains "escalate refuses an unknown class" "--class must be one of" "$(cd "$TR" && $TH escalate 9.5 --kind product --reason x --recommended y --class gremlins 2>&1)"
+contains "park refuses an unknown class" "--class must be one of" "$(esc 9.5 --kind runner --reason x --class gremlins)"
 out=$(cd "$TR" && $TH escalations 2>&1)
 contains "escalations counts by class" "by class (all escalations): tool_timeout 2, invalid_args 1, missing_context 1, failed_test 1, permission_denied 1, contradictory_req 1, unchanged_repeat 1" "$out"
 contains "report counts escalations by class" "by class: tool_timeout 2" "$(cd "$TR" && $TH report 2>&1)"
