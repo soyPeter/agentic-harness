@@ -1,10 +1,10 @@
 # ADR-015: Escalate refactors that change tests for human approval
 
 ## Status
-Proposed
+Accepted
 
 ## Date
-2026-11-13
+2026-11-13, accepted 2026-12-08
 
 ## Context
 [ADR-002](ADR-002-change-class-ladder.md) allows policy approval of a low-risk `refactor`, defined as a
@@ -17,21 +17,24 @@ Tester fingerprints protect acceptance tests within a task when enabled; they do
 tests in a later refactor stayed unchanged. The source article is motivation, not measured benefit for this harness.
 
 ## Decision
-Propose option B: a refactor that changes a configured test path is not eligible for low-risk policy approval.
+Option B: a refactor that changes a configured test path is not eligible for low-risk policy approval.
 Route it through the existing risk/escalation and human approval flow rather than banning legitimate test changes.
 
 - WP1 first counts recent refactor tasks and test changes in this repository and the Triple pilot. If none touched
   tests, report that result and obtain the maintainer's decision before implementation.
 - Subject to that go-ahead, extend the existing class-mismatch check to changed paths matching
-  `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`. The proposed scope is both sets; the maintainer must confirm
-  all test paths versus acceptance-only before implementation.
+  `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`. The scope is both sets: the user confirmed all test paths, not
+  acceptance-only, on 2026-12-08.
 - Report the reason with affected files: `Change-Class refactor doesn't cover a change to tests: <files>`.
   Do not write a low-risk policy approval for that case. Preserve the existing user-approved elevated-risk path.
 - Expose the reason in the receipt and suggest `risk:elevated`. Update ADR-002's rule and HOOKS documentation
   only as part of the separately reviewed implementation, keeping this proposal distinct from accepted policy.
 - A code-only refactor keeps current risk treatment. Docs and feature classification retain their existing behavior.
 
-This ADR is a proposal for a policy refinement; neither the plan nor this draft records acceptance of option B.
+The user accepted option B on 2026-12-08, for all test paths (`HARNESS_TEST_PATHS` and `HARNESS_ACCEPTANCE_PATHS`).
+Asked "Accept ADR-015, so a refactor that edits tests needs your approval?" on Dev's item about the open harness
+plans, Pedro answered "Accept, all test paths". Acceptance is not implementation: the rule is built in its own
+reviewed change.
 
 ## Alternatives considered
 - Keep the current rule: avoids false alarms but can let a policy-approved refactor change its own oracle unseen.

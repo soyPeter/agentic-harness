@@ -1,7 +1,8 @@
 # Proposed plan: brokered model credentials at the egress container (ADR-003 follow-up 2)
 
-- **Status:** Proposed. Not accepted, not implemented, and not permission to change the devcontainer, the egress container, `sandbox.py` or any test.
-- **Date:** 2026-11-17 (Europe/Madrid). Updated 2026-11-19: Codex sandbox as second reference, DNS side-channel risk. Updated 2026-11-20: broker-as-target risk (LiteLLM CVE-2026-40217). Updated 2026-11-22: appendix on prompt content and provider routes (Dragos canary study, OpenRouter off-boarding).
+- **Status:** Parked on 2026-12-08: the proxy has no user yet. On 28 Nov 2026 Pedro chose model tokens inside the agent container for the agents VM. Not accepted, not implemented, and not permission to change the devcontainer, the egress container, `sandbox.py` or any test. Of the appendix, E1 (the provider route policy) is written in the [README](../../README.md#sandbox-and-model-provider-routes); E2 and E3 are parked with the plan.
+- **Human decision recorded (8 Dec 2026, Pedro, on Dev's item about the open harness plans):** asked "Brokered credentials: park the proxy, and write down that model traffic goes to first-party hosts only?", Pedro answered "Park it, write the policy".
+- **Date:** 2026-11-17 (Europe/Madrid). Updated 2026-11-19: Codex sandbox as second reference, DNS side-channel risk. Updated 2026-11-20: broker-as-target risk (LiteLLM CVE-2026-40217). Updated 2026-11-22: appendix on prompt content and provider routes (Dragos canary study, OpenRouter off-boarding). Updated 2026-12-08: parked; appendix E1 written into the README.
 - **Target repository:** https://github.com/soyPeter/agentic-harness
 - **Location:** `docs/research/2026-11-brokered-credentials-egress-proxy-plan.md`. If accepted, the decision goes in a new ADR that amends ADR-003's follow-up list. ADR-003 itself stays Accepted and unchanged.
 - **Decision authority (proposed role, unassigned):** repository maintainer. PR merge stays with the user as today.
@@ -54,13 +55,15 @@ Unset the base URL and placeholder, pass the real variable again as today. `cred
 
 ## Pending human decisions
 
+Recorded on 8 Dec 2026: decision 1 is answered. The plan is parked, so option A (the status quo) stays. Decisions 2 and 3 wait with the plan.
+
 1. Accept option B for WP0 to start, or keep the status quo.
 2. Whether OAuth-token users are in scope, or API-key only for a first version.
 3. Whether a budget limit at the proxy should become its own follow-up.
 
 ## Appendix, 2026-11-22: what the prompt carries and where it goes
 
-- **Status:** Proposed addition to this plan, same rules as above. It authorizes no change to `init-firewall.sh`, guardrails, hooks or tests, and no new account.
+- **Status:** E1 done on 2026-12-08 as a README section, without the new ADR that WP4 would write, because the plan is parked. E2 (canary) and E3 (read checks) are parked with the plan. It authorizes no change to `init-firewall.sh`, guardrails, hooks or tests, and no new account.
 
 ### Why
 
@@ -106,6 +109,8 @@ Proposed: B2, in docs first. The canary part waits for a human decision on the c
 E1 is a doc revert. E2 and E3 change nothing in the repository until a later accepted package.
 
 ### Pending human decisions (appendix)
+
+Recorded on 8 Dec 2026: E1's policy makes first-party hosts the default, so decision 5 comes up again only when someone proposes a router or marketplace host. Decisions 4 and 6 wait with E2 and E3.
 
 4. Whether to register an external canary service account (Thinkst or similar) for E2, or use a self-hosted fake key only.
 5. Whether router or marketplace model hosts are ever allowed in the harness, or first-party only.
