@@ -110,6 +110,7 @@ delivery-checks|delivered with checks "none" while a pushed workflow runs on eve
 agent-hooks|agents' own hooks record verdicts and keep write scopes
 agent-config|the agent CLIs' own configuration: agents can't change it, a setting that turns the harness off is an error, hooks run python3 -I
 admission|third-party bundles: admission records, revocation, skills that run as they load (ADR-006; properties need hypothesis)
+interpreter-writes|a program that writes a file of the project is refused, one that reads or writes elsewhere runs (the property needs hypothesis)
 live-plugin|live: a plugin judge verdict is recorded (runs with HARNESS_E2E=1)
 sandbox-egress|live: the sandbox's allowlist, capabilities and evidence in a real container (runs with HARNESS_E2E=1)"
 # On a 3-CPU macOS runner the whole suite took up to 44 minutes. Part 2 holds the heaviest files, part 1 the rest and
