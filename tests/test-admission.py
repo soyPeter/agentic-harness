@@ -628,6 +628,60 @@ class Admission(unittest.TestCase):
                 result = self.project.hook("pre-tool-use", "Bash", {"command": command})
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def add_origin(self, branches):
+        """An origin that has each branch of {name: the local revision it is pushed from}, fetched."""
+        origin = self.project.root.parent / "origin.git"
+        self.project.run("git", "init", "-q", "--bare", str(origin))
+        self.project.run("git", "remote", "add", "origin", str(origin))
+        self.project.run("git", "push", "-q", "origin",
+                         *("%s:refs/heads/%s" % (revision, name) for name, revision in branches.items()))
+        self.project.run("git", "fetch", "-q", "origin")
+
+    def test_a_switch_that_leaves_the_policy_files_as_they_are_runs_with_its_output_redirected(self):
+        self.project.commit("chore: install")
+        self.project.run("git", "branch", "topic")
+        self.add_origin({"main": "main", "remote-only": "main"})
+        for command in ("git switch topic", "git switch topic 2>&1", "git switch topic 2>&1 | tail -3",
+                        "git switch topic >/dev/null 2>&1", "git switch topic 2>&1 >out.txt",
+                        "git switch -c new origin/main", "git switch -c new origin/main 2>&1; git status -sb",
+                        "git switch --detach origin/main 2>&1", "git checkout topic 2>&1",
+                        "git checkout -b new origin/main > out.txt 2>&1", "git switch remote-only",
+                        "git switch remote-only 2>&1", "git checkout remote-only"):
+            with self.subTest(command=command):
+                result = self.project.hook("pre-tool-use", "Bash", {"command": command})
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_switch_that_would_change_a_policy_file_is_refused_with_its_output_redirected(self):
+        self.project.commit("chore: install")
+        self.project.run("git", "checkout", "-q", "-b", "changed")
+        self.project.append("backbone/harness.conf", '\nHARNESS_STOP_MODE="off"\n')
+        self.project.commit("chore: the user changes a setting on a branch")
+        self.project.run("git", "checkout", "-q", "main")
+        self.add_origin({"main": "main", "remote-changed": "changed"})
+        commands = ("git switch changed", "git switch changed 2>&1", "git switch changed 2>&1 | tail -3",
+                    "git switch changed >/dev/null 2>&1", "git checkout changed 2>&1",
+                    "git checkout changed > out.txt 2>&1", "git checkout changed 2>&1 | tail -2",
+                    "git switch --detach origin/remote-changed 2>&1", "git switch -c new origin/remote-changed 2>&1",
+                    "git checkout -b new origin/remote-changed 2>&1", "git switch remote-changed",
+                    "git checkout remote-changed", "git checkout remote-changed 2>&1")
+        for index, command in enumerate(commands):
+            with self.subTest(command=command):
+                # A session of its own: a refused command's other forms are refused as rephrasings.
+                result = self.project.hook("pre-tool-use", "Bash", {"command": command}, session="switch-%d" % index)
+                self.assertRefused(result, "would rewrite backbone/harness.conf, which")
+
+    def test_git_apply_takes_its_patch_from_a_redirected_stdin_only(self):
+        self.project.write("notes.txt", "x\n")
+        self.project.commit("docs: notes")
+        patch = self.project.root.parent / "notes.patch"
+        patch.write_text("diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-x\n+y\n")
+        for command in ("git apply < %s", "git apply 0< %s", "git apply < %s 2>&1"):
+            with self.subTest(command=command):
+                result = self.project.hook("pre-tool-use", "Bash", {"command": command % shlex.quote(str(patch))})
+                self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.project.hook("pre-tool-use", "Bash", {"command": "git apply 3< %s" % shlex.quote(str(patch))})
+        self.assertRefused(result, "reads its patch from stdin")
+
     def test_a_revocation_holds_while_the_committed_or_the_working_file_has_it(self):
         self.project.admit()
         self.project.commit("feat: admit vendor-sdk")
