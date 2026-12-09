@@ -4,7 +4,7 @@
 - **Date:** 2026-12-09 (Europe/Madrid).
 - **Target repository:** https://github.com/soyPeter/agentic-harness
 - **Location:** `docs/research/2026-12-anthropic-harness-audit-instrument-plan.md`. The decision is recorded in [ADR-018](../adr/ADR-018-model-change-review-instrument.md).
-- **Related:** [ADR-012](../adr/ADR-012-model-change-instruction-review.md) and its [plan](2026-11-model-change-instruction-review-plan.md); [ADR-009](../adr/ADR-009-delegation-contracts-qualification.md); KB notes `60-AI/Research/ai-Instruction-Carryover-Fable-5-2-Prompting-2026-11.md` and `60-AI/Research/ai-Unhobbling-Agent-Harnesses-Anthropic-2026-12.md`.
+- **Related:** [ADR-012](../adr/ADR-012-model-change-instruction-review.md) and its [plan](2026-11-model-change-instruction-review-plan.md); [ADR-009](../adr/ADR-009-delegation-contracts-qualification.md); KB notes `60-AI/Research/ai-Instruction-Carryover-Fable-5-2-Prompting-2026-11.md` and `60-AI/Research/ai-Unhobbling-Agent-Harnesses-Anthropic-2026-12.md`, and the update in `20-Platform/Research/SDD/plt-SDD-Warp-Software-Factory-2026-11.md` (2026-12-09).
 
 ## Evidence and baseline
 
@@ -56,7 +56,8 @@ Conflict check against existing ADRs:
 
 | WP | Scope | Depends on | Acceptance |
 |---|---|---|---|
-| WP1 Baseline | As ADR-012 WP1, plus: cost per task for judge, three reviewers and debugger, the share of runs that end on a cost or time cap, effort per role | none | A results table in `docs/research`. No code change |
+| WP1 Baseline | As ADR-012 WP1 (inputs first: see WP1a below), plus: cost per task for judge, three reviewers and debugger, the share of runs that end on a cost or time cap, effort per role | none | A results table in `docs/research`. No code change |
+| WP1a Capture inputs | Tag run events with the model, the effort setting per role, the harness version and a fingerprint of the instruction files. Keep the run transcripts for the length of WP1 and WP4 | none | A task's events show what produced it. A fixture test covers the tag. No gate changes |
 | WP2 Checklist | As ADR-012 WP2, with four added items: hidden run limits, review-stage cost, forced delegation and the skill gate, and a clock for unattended runs | WP1 | Text only. Gates unchanged |
 | WP3 Instrument | Under B or C, a runbook of three lines (which audit, which paths, where reports are kept). Keep only the Claude and OpenCode drift check from ADR-012 WP3 | WP2 | The runbook and a fixture test for the drift check. No payload change |
 | WP4 Run on a real model change | Run both audits and the WP1 set on the old and new model. A person decides each edit | WP1 to WP3, a real model change | Reports, results table, and the decision per rule |
@@ -78,3 +79,69 @@ Conflict check against existing ADRs:
 1. Choose A, B, C or D for the instrument (ADR-018).
 2. Whether the skill gate and forced delegation go into the WP1 measure list now, or wait for a failure.
 3. Whether a clock for unattended Orca runs is worth testing before the next model change.
+
+## Addendum 2026-12-09: what the harness records, and whether scorers fit WP1
+
+- **Status:** Proposed amendment to this plan. It is not a new ADR, because it only affects WP1 and WP4 of work Pedro already accepted on 2026-11-10 (ADR-012, option C). Not permission to change code.
+- **Trigger:** Zach Lloyd (Warp), "Using LLM-as-a-judge to score and improve your software factory", 8 December 2026, and Warp's docs and scorer rubrics. Warp sells the product, and its articles give no accuracy figure for its judges. The KB note says what I read and what I did not.
+
+### What Warp proposes, in short
+
+Keep full agent traces. Define scorers with one question each and a fixed set of labels. Sample runs, score them on a schedule and chart pass rates next to DORA numbers. Let an observer agent propose changes from repeated failures. Use the same scorers to compare model configurations.
+
+### What the harness keeps today
+
+Read at `origin/main` `705a678`.
+
+| Question | Answer | Evidence |
+|---|---|---|
+| Is a full trace kept? | No. Events record metadata: edit paths without content, context reads, skills loaded, test runs, refusals, verdicts, run attempts. Each `run` session log is the CLI's final JSON result, with cost and turn count. The tool-call transcript stays with the agent CLI, and the harness reads at most its last 8 MiB for the denial sweep and copies none | `payload/owned/backbone/HOOKS.md` (events section); `harness.py` `session_usage` (line 10714), `TRANSCRIPT_TAIL` (line 7682) |
+| How long do transcripts last? | Claude Code deletes them after `cleanupPeriodDays`, 30 days by default (vendor setting, checked in public guides citing its docs). `~/.claude/settings.json` on Estix sets no value. The oldest transcript on Estix is dated 9 October 2026, so they survive today, but no setting makes sure of it | Estix read-only check on 2026-12-09 |
+| Are Codex and OpenCode transcripts kept or read? | The sweep skips them. Their `run` logs are JSON lines, read only for cost and turns | `HOOKS.md` (Codex and OpenCode paragraph); `session_usage` |
+| Can events be split by model or by instruction version? | No. An event carries `at`, `kind`, `v` (the event contract version), the task, and in a hook the session and agent. There is no model, effort, harness version or instruction hash | `harness.py` `log_event` (line 7641) |
+| Is there a scorer, a sample or a trend? | No scorer or sample. `report [--days N]` gives first-pass judge rate, claimed passes overturned, median start-to-finish time, cost and escalations per finished task, and refusals by gate and rule. The only comparison is by date window | `harness.py` `report_events` (line 11536), `report_command` (line 11730) |
+| Is there an observer step? | A deterministic one. `report` lists "harness candidates": the same refusal in 3 or more tasks, the same judge failure in 2 or more, the same escalation kind in 2 or more. It points at a fix and changes nothing | `HOOKS.md` (report section) |
+| Is `eval replay` run in CI? | No. ADR-002 lists CI replay, state-dependent replay and model-based replay as left for later. Replay covers the deterministic gates only. I could not find a "TRO-25" reference in the repository, so I did not check that finding | `docs/adr/ADR-002-change-class-ladder.md` ("Left for later"); `docs/adr/ADR-007-evidence-closed-loop.md` (replay and shadow marked as a gap) |
+
+### The gap, with evidence
+
+ADR-012 WP1 asks for per-role counts of early stops, unneeded approval asks, retries after a transient tool error, and tokens, on 5 to 10 fixture tasks. WP4 asks for the same on the old and new model. The log cannot give either:
+
+1. None of those counts is an event, and the run log holds cost and turns only. They have to be read from transcripts.
+2. Transcripts are not kept by the harness. Retention is the CLI's setting, and the Estix settings leave it at the default.
+3. Nothing in the log says which model or instruction version produced a task. After a model change, WP4 could only compare by date.
+
+This is a gap in the measurement ADR-012 already accepted. It is not a gap in any gate. ADR-009 asks for evidence before adding a mechanism, and this has it: items 1 to 3 above, read from code. The size of the fix is small: a few fields on `run-session` events and a retention decision.
+
+### Does a scorer-based baseline fit WP1 better?
+
+Partly. Warp's rubric design fits our questions. "Retries after a transient error" is close to its efficiency scorer's "flailing" and "retrying a failing approach unchanged". "Unneeded approval asks" is close to its procedure scorer, which judges only rules that came into scope. Its habits are worth copying: one question per scorer, a fixed set of labels, an "insufficient evidence" label, an explicit out-of-scope list, and a reason that names a fixable cause.
+
+An LLM judge adds little to a baseline of 5 to 10 tasks. A person can read all of them, and a person's read is the check Warp's own docs ask you to run against a judge before trusting it. A scorer pays off when the volume is higher than anyone can read, for example across every `run` session after WP4. A judge also needs the evidence already named in this plan: transcripts, and a model tag to compare by.
+
+| Option | What it means | Benefit | Cost or risk |
+|---|---|---|---|
+| E. Manual read only | WP1 as written. A person reads the transcripts that still exist | No new work | Transcripts may be gone. No model tag, so WP4 compares by date. The counts are not repeatable |
+| F. E plus WP1a, with a written scoring sheet | Add the run tags and a retention decision. Write the WP1 counts as a small sheet in Warp's rubric format (labels, out-of-scope, insufficient evidence, reason). A person fills it in | The baseline can be repeated at WP4 and compared by model. Small change | One new tag set to maintain. Transcript retention has a disk and secrets cost |
+| G. F plus report-only LLM scorers | Run judges over the transcripts and compare them with the manual sheet | Repeatable at scale, and gives trend lines | Judge cost. The judge must first agree with the manual read. Judges have style biases. A score must never reach a gate (ADR-007) |
+
+**Proposed: F.** G stays a later step, taken only if F shows the manual read does not scale, and only once a judge agrees with the manual sheet on the WP1 tasks.
+
+### Transcript retention (a decision for Pedro)
+
+- **R1.** Set `cleanupPeriodDays` high on the machine that runs WP1 and WP4. It is a one-line settings change on Pedro's machine, and it helps every other use of those transcripts. It keeps more plaintext on disk.
+- **R2.** Copy transcripts into `.git/harness/` at the end of each session. It works for any CLI, and it makes the harness own a second store of text that may hold secrets. It needs the same redaction care as events.
+- **R3.** Keep the current behavior and accept that transcripts may be gone when WP4 comes.
+
+Proposed: R1 for WP1 and WP4. Revisit R2 if G is ever taken.
+
+### Guardrails for this addendum
+
+- No score ever feeds a gate, a verdict or an approval. ADR-007 already says this.
+- The tags are records. They change no behavior.
+- A scorer, if built, is read-only and reports. Nothing in this addendum is implemented.
+
+### Added decisions needed (human)
+
+4. Choose E, F or G for the WP1 method. Proposed: F.
+5. Choose R1, R2 or R3 for transcript retention. Proposed: R1.

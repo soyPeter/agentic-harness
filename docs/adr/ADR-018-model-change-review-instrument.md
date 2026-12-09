@@ -51,4 +51,5 @@ Pending. The maintainer chooses one option below. Recommended: **B**.
   permission and safety gates, and the plan records where the harness meets it.
 - Whatever the choice, human merge, spec approval, independent judgment, risk escalation and secrets controls stay.
   No removal of a gate follows from a report without a before and after run.
+- The plan's addendum of 2026-12-09 adds one more proposal for ADR-012's WP1 and WP4: record the model and instruction version on run events, keep transcripts for the length of the baseline, and fill the WP1 counts in a written scoring sheet. It leaves the choice of method (E, F or G) and of transcript retention (R1, R2 or R3) to Pedro.
 - Roll back by reverting the documents. No runtime state is involved.
