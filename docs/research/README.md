@@ -18,6 +18,7 @@ updates.
 | [A refactor change that edits tests is not low-risk](2026-11-refactor-class-test-change-plan.md) | Plan | Proposed | [ADR-015](../adr/ADR-015-refactor-test-change-risk.md) |
 | [Runtime dependency and lost-write audit](2026-11-runtime-gap-audit.md) | Audit, 2026-11-15 | Its fixes implemented in 0.32.0 | [ADR-011](../adr/ADR-011-indeterminate-side-effect-outcomes.md), [ADR-017](../adr/ADR-017-task-dependency-gate.md) |
 | [An optional code-like skeleton in the spec's Architecture section](2026-11-structural-skeleton-spec-plan.md) | Plan | Proposed, parked after WP0 | [ADR-016](../adr/ADR-016-structural-skeleton-spec.md) |
+| [Anthropic harness and prompt audits as the model-change review instrument](2026-12-anthropic-harness-audit-instrument-plan.md) | Plan with a manual audit of the harness | Proposed | [ADR-018](../adr/ADR-018-model-change-review-instrument.md) |
 | [One dependency gate for `(after: ...)` task lines](2026-11-task-dependency-gate-plan.md) | Plan | Proposed; implemented in 0.32.0 | [ADR-017](../adr/ADR-017-task-dependency-gate.md) |
 
 A new plan or audit gets a row here in the same pull request.

@@ -27,5 +27,6 @@ This repository's own enrollment keeps two project ADRs in [backbone/adr/](../..
 | [ADR-015](ADR-015-refactor-test-change-risk.md) | Escalate refactors that change tests for human approval | Proposed | 2026-11-13 | [Refactor test change](../research/2026-11-refactor-class-test-change-plan.md) |
 | [ADR-016](ADR-016-structural-skeleton-spec.md) | Keep structural spec skeletons parked pending relevant evidence | Proposed | 2026-11-13 | [Structural skeleton](../research/2026-11-structural-skeleton-spec-plan.md) |
 | [ADR-017](ADR-017-task-dependency-gate.md) | Apply one computed task-dependency rule across start and selection paths | Proposed | 2026-11-13 | [Task dependency gate](../research/2026-11-task-dependency-gate-plan.md) |
+| [ADR-018](ADR-018-model-change-review-instrument.md) | Pick the instrument for the model-change instruction review | Proposed | 2026-12-09 | [Anthropic audit instrument](../research/2026-12-anthropic-harness-audit-instrument-plan.md) |
 
 A new product ADR gets a row here in the same pull request.
