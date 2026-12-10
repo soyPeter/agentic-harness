@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The ADR template has a Decision audit section.** Before an ADR is Accepted it records the binding constraints, the strongest alternative, the failure threshold (where the answer flips), a base case and a stress case, and 2 to 5 gates or revisit points. This changes `payload/owned/backbone/templates/adr.md` only. Existing ADRs are not edited, and a repository gets the new template on its next update.
 - **Every refusal and permission denial is recorded, and a rephrased refusal is refused.** In a supervised pilot,
   agents retried refused or denied commands in another spelling or through the Read tool, and their final messages
   named 10 of 14 permission denials.
