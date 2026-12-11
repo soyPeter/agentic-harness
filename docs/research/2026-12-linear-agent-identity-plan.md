@@ -77,7 +77,7 @@ Whether to run WP0. It is read only and takes minutes, but someone with access t
 
 - **Difference.** The harness holds one standing personal key. Uber holds none. This is the gap the plan's options A, B and C already address, so the Uber post only supports the direction of B (own identity) or A (smaller key).
 - **Gap with evidence.** The `outward` events for `linear-comment`, `linear-state`, `push`, `pr-create` and `issue-create` log the task and `via`, not who asked (field list near line 10085 of `harness.py`). The requester is in the task's `## Source` section, so it can be joined by task id. Under option A the comment author in Linear is the key owner, and the comment body names only the task. Someone reading Linear alone cannot see who asked.
-- **Decided part of option A (Pedro, 11 Dec 2026):** if option A is chosen, WP2 also puts the requester (sender and door, from the `## Source` section) in the receipt comment body, and add it to the `outward` field list. Test that a task with no `## Source` section still posts, with the requester shown as unknown.
+- **Decided part of option A (Pedro, 11 Dec 2026):** if option A is chosen, WP2 also puts the requester (sender and door, from the `## Source` section) in the receipt comment body, and adds it to the `outward` field list. Test that a task with no `## Source` section still posts, with the requester shown as unknown.
 
 ### Not adopted
 
