@@ -161,6 +161,7 @@ USER_ONLY_KEYS = ("HARNESS_SPEC_GATE", "HARNESS_SKILL_GATE", "HARNESS_JUDGE_GATE
                   "HARNESS_DECISION_CMD", "HARNESS_DECISION_MODEL", "HARNESS_DECISION_URL",
                   "HARNESS_KNOWLEDGE_ROOT", "HARNESS_KNOWLEDGE_TOOLS", "HARNESS_KNOWLEDGE_PATHS",
                   "HARNESS_TESTER", "HARNESS_ACCEPTANCE_PATHS", "HARNESS_ORCA_AGENTS", "HARNESS_ORCA_LAUNCH",
+                  "HARNESS_AGENT_FAMILIES",
                   "HARNESS_SPEC_MAX_ITEMS", "HARNESS_LIGHT_LANE", "HARNESS_LIGHT_MAX_ITEMS", "HARNESS_LIGHT_MAX_FILES",
                   "HARNESS_REVIEW", "HARNESS_DELIVER", "HARNESS_PROFILE", "HARNESS_REQ_STYLE",
                   "HARNESS_SANDBOX_BACKEND", "HARNESS_SANDBOX_REQUIRE", "HARNESS_SANDBOX_START", "HARNESS_SANDBOX_CMD",
@@ -287,7 +288,7 @@ COMMENT_REASON = ("the spec has an HTML comment a reader may not end where the g
 USER_APPROVED_CLASSES = ("feature", "schema")
 CLASS_GATES = {
     "docs": "policy may approve it when nothing is risky; a change to anything but documentation is a risk",
-    "refactor": "policy may approve it when nothing is risky",
+    "refactor": "policy may approve it when nothing is risky; a change to a test that was already there is a risk",
     "feature": "the user approves it, never policy",
     "schema": "the user approves it, never policy; it never takes the light lane",
 }
@@ -412,6 +413,7 @@ DEFAULTS = {
     "HARNESS_LIGHT_MAX_ITEMS": "3",
     "HARNESS_LIGHT_MAX_FILES": "3",
     "HARNESS_ORCA_AGENTS": "default=claude",
+    "HARNESS_AGENT_FAMILIES": "claude=anthropic codex=openai",
     "HARNESS_PROFILE": "",
     "HARNESS_REQ_STYLE": "plain",
     "HARNESS_ORCA_LAUNCH": "codex=codex --dangerously-bypass-hook-trust -c check_for_update_on_startup=false",
@@ -3910,6 +3912,199 @@ def run_tests():
             "tail": output.strip().splitlines()[-15:]}
 
 
+# A short or unread pass is a failed round (8-WORKFLOW.md, Phase 3). Only what an honest pass on the smallest change
+# still has is asked for: an evidence line per criterion, and one look at the change. Report length, the number of
+# findings and the summary are not measured.
+NO_PATCH_OPTIONS = ("--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary", "-s",
+                    "--no-patch", "--quiet", "--raw", "--dirstat", "--compact-summary")
+PATCH_OPTIONS = ("-p", "-u", "--patch")
+
+
+def criteria_without_evidence(task, report):
+    """The spec's acceptance criteria whose entry in the judge's report has no evidence line."""
+    evidence = {str(item.get("id", "")).strip(): str(item.get("evidence") or "").strip()
+                for item in report.get("criteria") or [] if isinstance(item, dict)}
+    return [ac for ac, _ in spec_items(comment_free(read(spec_path(task))), "AC", task) if not evidence.get(ac)]
+
+
+def prints_change(words):
+    """Whether the words of a command are a git call that prints a change's lines: log with a patch option, or diff or
+    show unless an option leaves the lines out (names, counts, no output) and no patch option puts them back."""
+    subcommand = git_subcommand(words)
+    if subcommand not in ("diff", "show", "log"):
+        return False
+    options = {word.partition("=")[0] for word in words[git_options(words)[1] + 1:]}
+    if options.intersection(PATCH_OPTIONS):
+        return True
+    return subcommand != "log" and not options.intersection(NO_PATCH_OPTIONS)
+
+
+def looked_at_change(call, changed, cwd):
+    """Whether a transcript's tool call showed the agent the change: it ran, and is a Read or Grep of one of the
+    changed files (real paths), a Bash command that only reads files and names one, or one with a part that prints
+    the change's lines, whatever assignments and runners it starts with (GIT_PAGER=cat, timeout 60)."""
+    if call["outcome"] != "ran":
+        return False
+    if call["tool"] in ("Read", "Grep"):
+        named = call["input"].get("file_path" if call["tool"] == "Read" else "path")
+        return repository_file(str(named or "")) in changed
+    if call["tool"] != "Bash":
+        return False
+    command = str(call["input"].get("command") or "")
+    parts = (normal_parts(command, cwd) or ([], []))[0]
+    return bool(read_files(command, cwd) & changed) or any(prints_change(unwrapped(words)[1]) for words in parts)
+
+
+def unread_change(data, task):
+    """The task's changed files outside backbone/ (the receipt's CHANGED) when the agent's own transcript shows no look
+    at the change, else none. Its own transcript is the subagent's, or the session's for a session that plays the role
+    (hook_stop), without the subagent entries older Claude Code versions kept there: a subagent's look isn't the
+    role's. Only a whole transcript can show that, so none either for Codex and OpenCode (not Claude Code's format),
+    without a transcript file, for one longer than TRANSCRIPT_TAIL (the helpers read only the tail) and for one
+    without an assistant entry."""
+    session = data.get("session_transcript_path")
+    path = str(session or subagent_transcript(data) or "") if HOOK_SOURCE == "claude" else ""
+    try:
+        whole = os.path.isfile(path) and os.path.getsize(path) <= TRANSCRIPT_TAIL
+    except OSError:
+        whole = False
+    entries = transcript_entries(path, skip_sidechain=bool(session)) if whole else []
+    if not any(entry.get("type") == "assistant" for entry in entries):
+        return []
+    names = [name for name, _ in changed_since(receipt_base(task, read(spec_path(task))))
+             if not name.startswith("backbone/")]
+    changed = {real for real in map(repository_file, names) if real}
+    looked = any(looked_at_change(call, changed, data.get("cwd")) for call in transcript_calls(entries))
+    return [] if looked else names
+
+
+def refuse_thin_pass(reviewer, task, short, unread, **who):
+    """Logs a pass that is short (the criteria without an evidence line) or unread (the changed files) and tells the
+    session; the caller records nothing. reviewer: "judge" or "<lens> review". who: the event's agent and lens."""
+    lacks, fields = [], dict(who)
+    if short:
+        fields["short"] = short
+        lacks.append("its report has no evidence line for %s" % ", ".join(short))
+    if unread:
+        fields["unread"] = unread[:10]
+        lacks.append("its transcript shows no look at the change (%s): no git diff, git show or git log -p, and no "
+                     "read of a changed file" % first_names(unread))
+    log_event("verdict-refused", task=task, **fields)
+    emit({"systemMessage": "harness: the %s's pass for task %s was not recorded: %s. A short or unread pass is a "
+                           "failed round: run the %s again." % (reviewer, task, "; ".join(lacks), reviewer)})
+
+
+# --------------------------------------------------------------------------- model families and usage limits
+# HARNESS_AGENT_FAMILIES says which model family each agent CLI runs. A judge or review round that ended at its
+# model's usage limit may run again on another family: never on the one that built the change, and never on one the
+# harness cannot name. Only the user declares which CLI runs which family.
+
+# The notices Claude Code 2.1.339 and Codex 0.174.0 print when an account is out of usage. A plain rate limit, an
+# HTTP 429, "overloaded" and timeouts are left out on purpose: they pass in seconds on the same family and keep the
+# retry with backoff.
+USAGE_LIMIT = re.compile(r"(?i)usage limit reached|(?:hit|reached) your (?:usage |session |weekly |5-hour )?limit|"
+                         r"usage_limit_reached|usage_limit_exceeded|insufficient_quota|quota_exceeded|"
+                         r"exceeded your current quota|out of extra usage|out of credits|credit balance is too low")
+# A longer final message is the agent's own writing, which may only mention a limit.
+USAGE_NOTICE_MAX = 400
+FALLBACK_NEEDED = "wait for the limit to reset, or install another family and declare it in HARNESS_AGENT_FAMILIES"
+
+
+def agent_pairs(text):
+    """{name: value} from space- or comma-separated name=value pairs."""
+    return dict(pair.split("=", 1) for pair in text.replace(",", " ").split() if "=" in pair)
+
+
+def agent_families():
+    """{agent: family} of HARNESS_AGENT_FAMILIES, without a pair whose agent or family is empty: such a pair names no
+    family, so that agent is never a fallback."""
+    return {agent: family for agent, family in agent_pairs(conf()["HARNESS_AGENT_FAMILIES"]).items()
+            if agent and family}
+
+
+def family_label(agent, family):
+    return "%s (%s)" % (family, agent) if family else "%s (family not declared)" % agent
+
+
+def ran_on():
+    """Who runs the round being recorded: the agent CLI whose hook records the verdict, and its declared family."""
+    return {"agent": HOOK_SOURCE, "family": agent_families().get(HOOK_SOURCE)}
+
+
+def usage_limit_notice(*texts):
+    """The first line of texts that is a usage-limit notice, whitespace collapsed and at most 200 characters, or
+    None. A text that is None or not a string holds none."""
+    for text in texts:
+        for line in text.splitlines() if isinstance(text, str) else []:
+            if USAGE_LIMIT.search(line):
+                return " ".join(line.split())[:200]
+    return None
+
+
+def fallback_refusal(agent, families, builder, spent):
+    """Why agent may not run a round again after a usage limit, or None when it may. families: the declared family
+    per agent, agent's included; builder: the agent that built the change; spent: the families that ran out."""
+    family = families[agent]
+    if builder not in families:
+        return "%s built this change and has no family in HARNESS_AGENT_FAMILIES" % builder
+    if family == families[builder]:
+        return "%s %s" % (family_label(agent, family), "built this change" if agent == builder
+                          else "is the family that built this change")
+    if family in spent:
+        # Another CLI of the same family is not another family.
+        return "%s is the family that ran out of usage" % family_label(agent, family)
+    if not shutil.which(agent):
+        return "%s is not installed" % family_label(agent, family)
+    return None
+
+
+def round_fallbacks(agents, role, exhausted):
+    """Who may run role's round ("judge" or "reviewer") again after it ended at a usage limit. agents: the agent per
+    role (HARNESS_ORCA_AGENTS or --agents); exhausted: the agent CLIs that ran out of usage in this task's round,
+    newest last, never empty. Returns {"summary", "family" (of the newest one, None when not declared), "candidates"
+    ([{"agent", "family", "refused"}], every other declared agent, refused None when it may), "retry_on" ([{"agent",
+    "family"}], the allowed ones; the first is the fallback), "refusal" (why none may), "needed"}."""
+    families = agent_families()
+    builder = agents.get("implementer") or agents.get("default") or "claude"
+    # An exhausted agent the setting does not name has no known family; it only removes itself.
+    spent = {families[agent] for agent in exhausted if agent in families}
+    candidates = [{"agent": agent, "family": family, "refused": fallback_refusal(agent, families, builder, spent)}
+                  for agent, family in families.items() if agent not in exhausted]
+    refusals = list(dict.fromkeys(c["refused"] for c in candidates if c["refused"]))
+    family = families.get(exhausted[-1])
+    return {"summary": "the %s's last round ended at a usage limit on %s" % (role, family_label(exhausted[-1], family)),
+            "family": family, "candidates": candidates,
+            "retry_on": [{"agent": c["agent"], "family": c["family"]} for c in candidates if not c["refused"]],
+            "refusal": "; ".join(refusals) or "no other family is configured in HARNESS_AGENT_FAMILIES",
+            "needed": FALLBACK_NEEDED}
+
+
+def usage_limit_sentence(plan):
+    """round_fallbacks' plan as one sentence for whoever runs the round next."""
+    if plan["retry_on"]:
+        return "%s: run this round again on another model family. Installed and allowed: %s." % (
+            plan["summary"], ", ".join(family_label(c["agent"], c["family"]) for c in plan["retry_on"]))
+    return "%s. No other family may run it: %s. The user decides: %s." % (plan["summary"], plan["refusal"],
+                                                                         plan["needed"])
+
+
+def usage_limit_stop(role, message):
+    """The role agent's stop when its final message is only its CLI's usage-limit notice: logs the round and returns
+    True, and the caller lets the agent stop, since it cannot go on to write a verdict. False for any other message."""
+    text = (message or "").strip()
+    notice = usage_limit_notice(text) if len(text) <= USAGE_NOTICE_MAX else None
+    if not notice:
+        return False
+    tasks = wip_task_ids()
+    task = tasks[0] if len(tasks) == 1 else None
+    family = agent_families().get(HOOK_SOURCE)
+    log_event("usage-limit", task=task, role=role, agent=HOOK_SOURCE, family=family, error=notice)
+    emit({"systemMessage": "harness: the %s's round ended at a usage limit on %s and recorded no verdict. Run the "
+                           "round again on another model family: harness.py next%s names the ones that may run it."
+                           % (role, family_label(HOOK_SOURCE, family), " " + task if task else "")})
+    return True
+
+
 def record_verdict(data, kind):
     """SubagentStop for the griller (kind 'grill') or judge (kind 'judge')."""
     agent_name = {"grill": "griller", "judge": "judge"}[kind]
@@ -3917,9 +4112,11 @@ def record_verdict(data, kind):
     if agent != agent_name and not agent.endswith(":" + agent_name):
         return
     retry = not data.get("stop_hook_active")
-    report = extract_report(data.get("last_assistant_message")
-                            or last_message_from_transcript(data.get("transcript_path")))
+    message = data.get("last_assistant_message") or last_message_from_transcript(data.get("transcript_path"))
+    report = extract_report(message)
     if report is None:
+        if kind == "judge" and usage_limit_stop("judge", message):
+            return
         if retry:
             deny("End your final message with the verdict JSON block described in your instructions.")
         emit({"systemMessage": "harness: the %s returned no verdict JSON; nothing was recorded." % agent_name})
@@ -3953,6 +4150,10 @@ def record_verdict(data, kind):
                 emit({"systemMessage": "harness: the judge's pass for task %s was not recorded: %s. Then run the "
                                        "judge again." % (task, untracked_refusal(untracked))})
                 return
+            short, unread = criteria_without_evidence(task, report), unread_change(data, task)
+            if short or unread:
+                refuse_thin_pass("judge", task, short, unread, agent=agent_name)
+                return
         fingerprint = code_fingerprint()
         if verdict == "pass":
             # The judge's "tests passed" is a claim; the harness runs the test command itself.
@@ -3961,14 +4162,14 @@ def record_verdict(data, kind):
                 verdict, reasons = effective_judge(task, report)
         details = {"criteria": report.get("criteria"), "findings": report.get("findings"), "tests": report.get("tests"),
                    "test_run": report.get("test_run"), "sandbox": sandbox.evidence(conf()["HARNESS_SANDBOX_BACKEND"]),
-                   "spec": spec_fingerprint(task)}
+                   "spec": spec_fingerprint(task), "ran_on": ran_on()}
     history = verdict_history(task, kind)
     entry = {"verdict": verdict, "claimed": report.get("verdict"), "reasons": reasons, "fingerprint": fingerprint,
              "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "summary": report.get("summary")}
     entry.update(details)
     history.append(entry)
     log_event("verdict", agent=agent_name, task=task, verdict=verdict, claimed=report.get("verdict"),
-              reasons=reasons[:10], to_apply=to_apply)
+              reasons=reasons[:10], to_apply=to_apply, family=agent_families().get(HOOK_SOURCE))
     VERDICTS.mkdir(parents=True, exist_ok=True)
     verdict_path(task, kind).write_text(json.dumps({"task": task, "kind": kind, "history": history}, indent=2) + "\n",
                                         encoding="utf-8")
@@ -4072,7 +4273,8 @@ def risk_reasons(task, base=None):
     """Why a task is not low-risk (empty list = low risk). With base, the diff since then is assessed too."""
     text = read(spec_path(task))
     changed = changed_files(base) if base is not None else None
-    return class_risks(text) + content_risks(text, changed) + class_mismatch(text, changed or []) + source_risks(text)
+    return (class_risks(text) + content_risks(text, changed) + class_mismatch(text, changed or [], base)
+            + source_risks(text))
 
 
 def source_risks(text):
@@ -4094,8 +4296,21 @@ def class_risks(text):
     return ["%s: the user approves it, not policy" % why]
 
 
-def class_mismatch(text, changed):
-    """The changed files a docs Change-Class can't describe: anything that isn't documentation (HARNESS_DOC_PATHS)."""
+def class_mismatch(text, changed, base=None):
+    """The changed files the spec's Change-Class can't describe. For docs: anything that isn't documentation
+    (HARNESS_DOC_PATHS). For refactor: a test (HARNESS_TEST_PATHS or HARNESS_ACCEPTANCE_PATHS) that commit base already
+    had and the change modified, deleted or moved. A test the change adds doesn't count: every task names its AC ids
+    in a test file, so every task adds or edits one."""
+    if change_class(text)[0] == "refactor":
+        if not base:
+            return []
+        existed = set(diff_names("--diff-filter=a", base))
+        try:
+            tests = [re.compile(conf()[key]) for key in ("HARNESS_TEST_PATHS", "HARNESS_ACCEPTANCE_PATHS")]
+        except re.error:   # doctor reports it; a crash here would let a finishing edit through, so every file is a test
+            tests = None
+        touched = [n for n in changed if n in existed and (tests is None or any(t.search(n) for t in tests))]
+        return ["Change-Class refactor doesn't cover a change to tests: %s" % ", ".join(touched[:6])] if touched else []
     if change_class(text)[0] != "docs":
         return []
     try:
@@ -4328,14 +4543,18 @@ def approve_command(task):
               "(with its source in backbone/ or vault:<path>), grill again, then approve. Escalate what the "
               "sources cannot answer." % asked)
         return 1
+    base = git("rev-parse", "--verify", "-q", "HEAD").strip()[:12] or "none"
     reasons = risk_reasons(task)
+    # Of the diff rules, only a refactor's tests are read here: a test the working tree already changed would be
+    # approved now and refused at finish. The other rules wait for the task's own change.
+    if change_class(text)[0] == "refactor" and base != "none":
+        reasons += class_mismatch(text, changed_files(base), base)
     if reasons:
         escalate(task, "approval", "; ".join(reasons), "the user's review of %s and their Approved-by: line"
                  % spec_rel(task))
         print("approve: task %s is not low-risk (%s); escalated to the user in backbone/escalations.md. "
               "Continue with another task." % (task, "; ".join(reasons)))
         return 1
-    base = git("rev-parse", "--verify", "-q", "HEAD").strip()[:12] or "none"
     line = "Approved-by: policy:low-risk (%s; base %s; %s)" % (
         time.strftime("%Y-%m-%d"), base, "light lane" if light else "grill %s" % last.get("fingerprint", "")[:12])
     has_heading = approval_start(text) < len(text)
@@ -8567,7 +8786,9 @@ def hook_stop(data):
         # A session that plays one role (HARNESS_ROLE) ends like that role's subagent would: the griller's and
         # judge's verdicts are recorded; the coordinator, not the role, owns the Definition of Done.
         if role in ROLE_RECORDERS:
-            ROLE_RECORDERS[role](data)
+            # The role's own transcript is the session's: the recorder reads it to see that the role looked at the
+            # change (unread_change).
+            ROLE_RECORDERS[role](dict(data, session_transcript_path=data.get("transcript_path")))
         return
     values = conf()
     mode = values["HARNESS_STOP_MODE"]
@@ -9759,6 +9980,49 @@ def code_changed():
                and not any(re.search(p, n[3:]) for p in harness_files) for n in names)
 
 
+def usage_limit_rounds(task, role):
+    """The usage-limit events of task's role ("judge" or "reviewer") logged since the last verdict of that kind,
+    oldest first."""
+    if role == "judge":
+        records_verdict = lambda event: event.get("kind") == "verdict" and event.get("agent") == "judge"
+    else:
+        records_verdict = lambda event: event.get("kind") == "review"
+    marks = ['"kind": %s' % json.dumps(kind) for kind in ("usage-limit", "verdict", "review")]
+    rounds = []
+    for line in read(events_file()).splitlines():
+        if not any(mark in line for mark in marks):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("task") != task:
+            continue
+        if event.get("kind") == "usage-limit" and event.get("role") == role:
+            rounds.append(event)
+        elif records_verdict(event):
+            rounds = []
+    # A verdict this checkout's log does not hold (recorded in another clone) ends the rounds too. On an equal
+    # timestamp the event stays: stamps have one-second resolution, and the log order above already decided that case.
+    history = verdict_history(task, "judge" if role == "judge" else "review")
+    latest = str(history[-1].get("at", "")) if history else ""
+    return [event for event in rounds if str(event.get("at", "")) >= latest]
+
+
+def with_usage_limit(step):
+    """A judge or review step with its `usage_limit` (the newest round that ended at one since the last verdict of
+    that kind, else None), `retry_on` (the agents that may run the round again) and `needed` (the same as a
+    sentence)."""
+    rounds = usage_limit_rounds(step["task"], step["role"])
+    if not rounds:
+        return dict(step, usage_limit=None, retry_on=[], needed=None)
+    agents = [str(event.get("agent")) for event in rounds]
+    exhausted = [agent for at, agent in enumerate(agents) if agent not in agents[at + 1:]]
+    plan = round_fallbacks(agent_pairs(conf()["HARNESS_ORCA_AGENTS"]), step["role"], exhausted)
+    return dict(step, usage_limit={key: rounds[-1].get(key) for key in ("agent", "family", "at", "error")},
+                retry_on=plan["retry_on"], needed=usage_limit_sentence(plan))
+
+
 def next_step(task, fingerprint=code_fingerprint):
     """What task needs next: {step, role (who does it, or null), command (what to run), ...}."""
     s = task_status(task, fingerprint)
@@ -9855,8 +10119,8 @@ def next_step(task, fingerprint=code_fingerprint):
                                                        if f.get("severity") == "must-fix"])
         due = [lens for lens in REVIEW_LENSES if lens not in on_current]
         if due:
-            return dict(step, step="review", role="reviewer", lenses=due,
-                        then="run one reviewer per lens, all at once; each records its own verdict")
+            return with_usage_limit(dict(step, step="review", role="reviewer", lenses=due,
+                                         then="run one reviewer per lens, all at once; each records its own verdict"))
     if judge and judge["current"] and judge["verdict"] == "pass":
         return dict(step, step="finish", role="scribe", then="python3 scripts/harness/lib/harness.py finish %s, "
                                                                "then commit" % task)
@@ -9875,7 +10139,7 @@ def next_step(task, fingerprint=code_fingerprint):
     reason = {"spec": "the spec changed after the judge's last verdict: judge the task against the current spec",
               "unrecorded": "the judge's last verdict records no spec revision (it predates spec-bound verdicts): "
                             "judge it again"}.get((judge or {}).get("stale"), "no judge verdict on the current code")
-    return dict(step, step="judge", role="judge", reason=reason)
+    return with_usage_limit(dict(step, step="judge", role="judge", reason=reason))
 
 
 def latest_delivery(head, signed=False, task=None):
@@ -10013,6 +10277,8 @@ def next_command(argv):
     for s in steps:
         print("next %s: %s%s%s" % (s["task"], s["step"], " (%s)" % s["role"] if s.get("role") else "",
                                    ": " + s["command"] if s.get("command") else ""))
+        if s.get("usage_limit"):
+            print("  %s" % s["needed"])
         if s.get("change_class"):
             print("  %s" % class_label(read(spec_path(s["task"]))))
     return 0
@@ -10047,7 +10313,8 @@ CONTRACT_COMMANDS = {
              "steps": ["define", "grill", "answer", "approve", "start", "test", "implement", "judge", "diagnose",
                        "fix", "review", "finish", "deliver", "delivery-failed", "blocked", "done", "unknown"],
              "step_fields": {"blocked": ["escalations", "needed"], "answer": ["questions", "roles", "needs_user"],
-                             "review": ["lenses"], "fix": ["findings"],
+                             "judge": ["usage_limit", "retry_on", "needed"],
+                             "review": ["lenses", "usage_limit", "retry_on", "needed"], "fix": ["findings"],
                              "delivery-failed": ["delivery", "pr", "findings", "owners", "needed"]}},
     "state": {"command": "state --json", "fields": ["autonomous", "tasks", "halted"],
               "task_fields": ["task", "title", "state", "spec", "change_class", "spec_problems", "grill", "approved",
@@ -10056,7 +10323,7 @@ CONTRACT_COMMANDS = {
                 "fields": ["task", "title", "objective", "base", "changed", "backbone_changed", "requirements",
                            "verified", "not_verified", "decisions", "change_class", "change_class_problem", "risks",
                            "rounds", "judged_at", "sandbox", "approval", "approval_needed", "suggested_labels",
-                           "cost", "denials"]},
+                           "cost", "denials", "judged_by", "reviewed_by"]},
     "escalations": {"command": "escalations --json", "fields": ["escalations", "by_class"],
                     "entry_fields": ["task", "kind", "class", "playbook", "reason", "needed", "status", "at"]},
     "intake": {"command": "intake <request.json> --json",
@@ -10086,6 +10353,8 @@ CONTRACT_EVENTS = {
     "intake": ["task", "contract", "source", "sender", "sender_verdict", "dedupe_key"],
     "permission-denied": ["role", "tool", "command", "reason"],
     "rephrase": ["role", "tool", "command", "form", "refused_command", "refused_by", "blocked"],
+    "usage-limit": ["task", "role", "agent", "family", "error"],
+    "round-fallback": ["task", "role", "from", "to", "family"],
 }
 
 
@@ -10485,8 +10754,7 @@ def orca_command(argv):
         print("orca: fix the harness first:\n  " + "\n  ".join(errors))
         return 1
     value = lambda flag: argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else None
-    agents = dict(pair.split("=", 1) for pair in (value("--agents") or conf()["HARNESS_ORCA_AGENTS"]).replace(
-        ",", " ").split() if "=" in pair)
+    agents = agent_pairs(value("--agents") or conf()["HARNESS_ORCA_AGENTS"])
     ready = [t for t, _, _ in ready_tasks(include_waiting=True)]
     tasks = [t for t in (value("--tasks") or "").split(",") if t] or ready
     tasks = [t for t in tasks if t in ready]
@@ -10513,7 +10781,8 @@ def orca_command(argv):
             "retry_wait": int(os.environ.get("HARNESS_ORCA_RETRY_WAIT", "30")), "here": "--here" in argv, "pr": "--pr" in argv,
             "orca": os.environ.get("HARNESS_ORCA_BIN"),
             "wait_ms": int(value("--wait-ms")) if (value("--wait-ms") or "").isdigit() else 900000,
-            "timeout": int(value("--timeout")) if (value("--timeout") or "").isdigit() else 4 * 3600}
+            "timeout": int(value("--timeout")) if (value("--timeout") or "").isdigit() else 4 * 3600,
+            "usage_limit": usage_limit_notice, "fallbacks": round_fallbacks}
     if not orca_lock_acquire():
         print("orca: a backlog run is already going for this repository (pid %s); not starting another"
               % orca_lock_holder())
@@ -13258,6 +13527,9 @@ def receipt_data(task, base=None, code=None):
         "rounds": {"grill": len(grills), "judge": len(judge), "debug": len(verdict_history(task, "debug"))},
         "judged_at": passed.get("at"),
         "judged_on": {"spec": passed.get("spec"), "code": passed.get("fingerprint")},
+        "judged_by": passed.get("ran_on"),
+        "reviewed_by": {lens: entry.get("ran_on") for lens, entry in lens_reviews(task).items()
+                        if entry and entry.get("fingerprint") == passed.get("fingerprint")},
         "sandbox": sandbox.normalized(passed.get("sandbox")),
         "sandbox_required": receipt_sandbox_required(task, passed),
         "approval": approval_lines(approval_section(spec_text) or ""),
@@ -13388,6 +13660,14 @@ def denial_lines(denials):
     return lines
 
 
+def run_on_line(d):
+    """Who ran the judge pass and each review on the judged code. A receipt from before verdicts recorded it, or a
+    dict without the keys, says "not recorded"."""
+    label = lambda ran: family_label(ran.get("agent"), ran.get("family")) if ran else "not recorded"
+    reviews = ", ".join("%s %s" % (lens, label(ran)) for lens, ran in (d.get("reviewed_by") or {}).items())
+    return "judge pass run on %s%s" % (label(d.get("judged_by")), "; reviews: " + reviews if reviews else "")
+
+
 def receipt_text(d):
     lines = ["Receipt: Task %s: %s" % (d["task"], d["title"]), "",
              "OBJECTIVE", "  %s" % (d["objective"] or "(the spec has no Context section)"), "",
@@ -13396,7 +13676,8 @@ def receipt_text(d):
     if d["backbone_changed"]:
         lines.append("  backbone: %s" % ", ".join(c["path"] for c in d["backbone_changed"]))
     sections = (("VERIFIED (judge pass %s on spec %s and code %s, re-checked by the harness)"
-                 % (d["judged_at"], d["judged_on"]["spec"][:12], (d["judged_on"]["code"] or "?")[:12]), d["verified"]),
+                 % (d["judged_at"], d["judged_on"]["spec"][:12], (d["judged_on"]["code"] or "?")[:12]),
+                 [run_on_line(d)] + d["verified"]),
                 ("NOT VERIFIED", d["not_verified"] or ["nothing outside the acceptance criteria"]),
                 ("DENIALS AND REFUSALS (what this task's agents were refused, and rephrasings, from this checkout's "
                  "event log)", denial_lines(d.get("denials"))),
@@ -14299,10 +14580,12 @@ def record_debug(data):
 
 def record_review(data):
     """The reviewer's Stop: one lens's verdict on the current code. A must-fix finding fails it, whatever was claimed."""
-    report = extract_report(data.get("last_assistant_message")
-                            or last_message_from_transcript(data.get("transcript_path")), "lens")
+    message = data.get("last_assistant_message") or last_message_from_transcript(data.get("transcript_path"))
+    report = extract_report(message, "lens")
     retry = not data.get("stop_hook_active")
     if report is None:
+        if usage_limit_stop("reviewer", message):
+            return
         if retry:
             deny("End your final message with the JSON block described in your instructions.")
         return
@@ -14325,15 +14608,21 @@ def record_review(data):
             emit({"systemMessage": "harness: the %s review's pass for task %s was not recorded: %s. Then run the %s "
                                    "review again." % (lens, task, untracked_refusal(untracked), lens)})
             return
+        unread = unread_change(data, task)
+        if unread:
+            refuse_thin_pass("%s review" % lens, task, [], unread, agent="reviewer", lens=lens)
+            return
     history = verdict_history(task, "review")
+    ran = ran_on()
     history.append({"lens": lens, "verdict": verdict, "claimed": report.get("verdict"),
                     "fingerprint": code_fingerprint(), "spec": spec_fingerprint(task), "findings": findings,
-                    "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "summary": report.get("summary")})
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "summary": report.get("summary"), "ran_on": ran})
     VERDICTS.mkdir(parents=True, exist_ok=True)
     verdict_path(task, "review").write_text(json.dumps({"task": task, "kind": "review", "history": history}, indent=2)
                                             + "\n", encoding="utf-8")
     snapshot_refresh()
-    log_event("review", task=task, lens=lens, verdict=verdict, claimed=report.get("verdict"), findings=len(findings))
+    log_event("review", task=task, lens=lens, verdict=verdict, claimed=report.get("verdict"), findings=len(findings),
+              family=ran["family"])
     emit({"systemMessage": "harness: %s review of task %s: %s." % (lens, task, verdict.upper())})
 
 
