@@ -574,7 +574,7 @@ class Candidates(Project):
                 stop = {"hook_event_name": "SubagentStop", "agent_type": "judge", "stop_hook_active": False,
                         "last_assistant_message": "```json\n%s\n```" % json.dumps(report)}
                 self.harness("hook", "judge-stop", input=json.dumps(stop))
-                self.harness("escalate", task, "--kind", "runner", "--reason", "stalled", check=True)
+                self.harness("park", task, "--kind", "runner", "--reason", "stalled", check=True)
 
     def candidates(self):
         return {c["kind"]: c for c in json.loads(self.harness("report", "--json", check=True).stdout)["candidates"]}

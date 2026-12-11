@@ -227,8 +227,8 @@ assert len(h.write_journal_store().pending()) == 1
         gh.chmod(0o755)
         env = {'HARNESS_ESCALATE_GH': 'on', 'PATH': str(binary) + ':' + p.env['PATH']}
         for _ in range(2):
-            result = p.harness('escalate', '1.1', '--kind', 'decision', '--reason', 'fixture',
-                               check=False, env=env)
+            result = p.harness('escalate', '1.1', '--kind', 'product', '--reason', 'fixture',
+                               '--recommended', 'fixture', check=False, env=env)
             self.assertNotEqual(result.returncode, 0)
         self.assertEqual(count.read_text(), 'accepted')
         self.assertNotIn('fixture-token', p.read('.git/harness/writes.jsonl'))
@@ -326,7 +326,7 @@ exit 13
         gh.write_text('#!/bin/sh\nprintf accepted >> "' + str(p.base / 'accepted') + '"\nexit 1\n')
         gh.chmod(0o755)
         body = "printf kept > unfinished.txt\npython3 -B scripts/harness/lib/harness.py escalate 1.1 " \
-               "--kind decision --reason fixture\n"
+               "--kind product --reason fixture --recommended fixture\n"
         env = p.trust_agent('escalating-worker.sh', body, HARNESS_VERIFY='block',
                             PATH=str(binary) + ':' + p.env['PATH'])
         result = p.harness('run', '--worktree', '--pr', check=False, env=env)

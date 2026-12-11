@@ -19,6 +19,9 @@ from factory_fixture import Project, agent_script
 
 # Version 1, as ADR-008 section 2 names it.
 NEXT_FIELDS = ("task", "title", "state", "change_class", "step", "role", "progress")
+# Fields an answer has only when there is something to say: `answers`, the user's replies to the task's escalations.
+NEXT_OPTIONAL_FIELDS = ("answers",)
+ANSWER_FIELDS = ("kind", "reason", "recommended", "reply", "at")
 NEXT_STEPS = ("define", "grill", "answer", "approve", "start", "test", "implement", "judge", "diagnose", "fix",
               "review", "finish", "deliver", "delivery-failed", "blocked", "done")
 STATE_FIELDS = ("autonomous", "tasks", "halted")
@@ -27,12 +30,13 @@ STATE_TASK_FIELDS = ("task", "title", "state", "spec", "change_class", "spec_pro
 RECEIPT_FIELDS = ("task", "title", "objective", "base", "changed", "backbone_changed", "requirements", "verified",
                   "not_verified", "decisions", "change_class", "change_class_problem", "risks", "rounds", "judged_at",
                   "sandbox", "approval", "approval_needed", "suggested_labels")
-ESCALATION_FIELDS = ("task", "kind", "class", "reason", "needed", "status", "at")
+ESCALATION_FIELDS = ("task", "kind", "class", "reason", "needed", "recommended", "reply", "status", "at")
 EVENT_FIELDS = ("at", "kind", "v")
 EVENT_KINDS = {
     "task-start": ("task",), "task-finish": ("task",), "verdict": ("task", "agent", "verdict"),
     "review": ("task", "lens", "verdict"), "approval": ("task", "rule"),
     "escalation": ("task", "escalation", "failure_class", "reason"), "proposal": ("failure_class",),
+    "decided": ("task", "escalation", "reason", "decision"),
     "deliver": ("delivery", "head", "pr", "checks", "findings", "owners"), "run-start": ("tasks",),
     "run-attempt": ("task", "attempt", "exit", "state", "cost_usd"), "run-budget": ("spent", "limit"),
     "run-halt": (), "run-agent-failed": ("task", "error"), "run-end": ("summary",), "tamper": ("files",),
@@ -48,7 +52,8 @@ esac
 
 
 class FactoryProject(unittest.TestCase):
-    """Task 1.1 has no spec yet, 1.2 is escalated, 7.1 is judged on its current code."""
+    """Task 1.1 has no spec yet, and a question about it was the asker's to decide; 1.2 is escalated, and the user
+    has replied without resuming it yet; 7.1 is judged on its current code."""
 
     @classmethod
     def setUpClass(cls):
@@ -56,8 +61,12 @@ class FactoryProject(unittest.TestCase):
         cls.p.add_task("1.1", "Not defined yet")
         cls.p.add_task("1.2", "Needs a decision")
         cls.p.commit("chore: tasks")
-        cls.p.harness("escalate", "1.2", "--reason", "needs a product decision", "--kind", "decision",
-                      "--needed", "the user picks the wording")
+        cls.p.harness("escalate", "1.2", "--reason", "needs a product decision", "--kind", "product",
+                      "--recommended", "keep the current wording", "--needed", "the user picks the wording")
+        cls.p.write("backbone/escalations.md", cls.p.read("backbone/escalations.md").replace(
+            "- Reply:\n", "- Reply: Keep it.\n"))
+        cls.p.harness("escalate", "1.1", "--reason", "search or find as the command's name?", "--kind", "naming",
+                      "--recommended", "search")
         cls.p.judged_task("7.1")
 
     @classmethod
@@ -79,6 +88,8 @@ class Contract(FactoryProject):
         events = self.p.json("contract", "--json")["events"]
 
         self.assertLessEqual(set(NEXT_FIELDS), set(commands["next"]["fields"]))
+        self.assertLessEqual(set(NEXT_OPTIONAL_FIELDS), set(commands["next"]["optional_fields"]))
+        self.assertLessEqual(set(ANSWER_FIELDS), set(commands["next"]["answer_fields"]))
         self.assertLessEqual(set(NEXT_STEPS), set(commands["next"]["steps"]))
         self.assertLessEqual(set(STATE_FIELDS), set(commands["state"]["fields"]))
         self.assertLessEqual(set(STATE_TASK_FIELDS), set(commands["state"]["task_fields"]))
@@ -109,7 +120,20 @@ class Answers(FactoryProject):
         answer = self.p.json("next", "1.2", "--json")
 
         self.assertEqual(len(answer["escalations"]), 1)
-        self.assertIn("Task 1.2: decision", answer["escalations"][0])
+        self.assertIn("Task 1.2: product", answer["escalations"][0])
+
+    def test_the_users_reply_to_an_escalation_is_in_the_tasks_answers_with_the_declared_fields(self):
+        declared = self.p.json("contract", "--json")["commands"]["next"]
+        [answer] = self.p.json("next", "1.2", "--json")["answers"]
+
+        self.assertLessEqual(set(declared["answer_fields"]), set(answer))
+        self.assertEqual((answer["kind"], answer["reason"], answer["recommended"], answer["reply"]),
+                         ("product", "needs a product decision", "keep the current wording", "Keep it."))
+
+    def test_a_task_without_a_reply_has_no_answers_field(self):
+        for task in ("1.1", "7.1"):
+            with self.subTest(task=task):
+                self.assertNotIn("answers", self.p.json("next", task, "--json"))
 
     def test_state_carries_the_declared_fields_for_every_task(self):
         declared = self.p.json("contract", "--json")["commands"]["state"]
@@ -133,17 +157,19 @@ class Answers(FactoryProject):
         self.assertLessEqual(set(self.p.json("contract", "--json")["commands"]["escalations"]["entry_fields"]),
                              set(entry))
         self.assertEqual((entry["kind"], entry["class"], entry["reason"], entry["needed"], entry["status"]),
-                         ("decision", "missing_context", "needs a product decision", "the user picks the wording",
+                         ("product", "missing_context", "needs a product decision", "the user picks the wording",
                           "open"))
-        self.assertEqual(data["by_class"]["missing_context"], 1)
+        self.assertEqual((entry["recommended"], entry["reply"]), ("keep the current wording", "Keep it."))
+        self.assertEqual([e["task"] for e in data["escalations"]], ["1.2"])
+        self.assertEqual(data["by_class"], {"missing_context": 1})
 
     def test_escalations_json_leaves_out_resolved_ones(self):
         p = Project("escalations resolved ")
         try:
             p.add_task("2.1", "Done with")
             p.add_task("2.2", "Still open")
-            p.harness("escalate", "2.1", "--reason", "first", "--kind", "decision")
-            p.harness("escalate", "2.2", "--reason", "second", "--kind", "runner")
+            p.harness("escalate", "2.1", "--reason", "first", "--kind", "product", "--recommended", "the first")
+            p.harness("park", "2.2", "--reason", "second", "--kind", "runner")
             p.write("backbone/escalations.md", p.read("backbone/escalations.md").replace("- Status: open",
                                                                                           "- Status: resolved", 1))
             data = p.json("escalations", "--json")
@@ -176,8 +202,8 @@ class BlockedAnswers(unittest.TestCase):
 
     def test_an_escalated_task(self):
         p = self.project("1.1")
-        p.harness("escalate", "1.1", "--reason", "needs a product decision", "--kind", "decision",
-                  "--needed", "the user picks the wording")
+        p.harness("escalate", "1.1", "--reason", "needs a product decision", "--kind", "product",
+                  "--recommended", "keep the current wording", "--needed", "the user picks the wording")
 
         self.assertEqual(len(self.blocked(p, "1.1")["escalations"]), 1)
 
@@ -232,7 +258,7 @@ class Events(FactoryProject):
                 with self.subTest(kind=event["kind"]):
                     self.assertLessEqual(set(declared[event["kind"]]), set(event))
 
-        self.assertLessEqual({"escalation", "verdict", "block"}, seen)
+        self.assertLessEqual({"escalation", "decided", "verdict", "block"}, seen)
 
 
 class Outward(unittest.TestCase):
@@ -367,7 +393,8 @@ if (api === 'v1') {
     def test_the_escalation_issue_the_harness_opens_is_an_outward_event(self):
         self.p.add_task("5.1", "Escalated to GitHub")
         before = len(self.p.events("outward"))
-        self.p.harness("escalate", "5.1", "--reason", "needs a decision", env={"HARNESS_ESCALATE_GH": "on"})
+        self.p.harness("escalate", "5.1", "--kind", "product", "--reason", "needs a decision", "--recommended",
+                       "keep the default", env={"HARNESS_ESCALATE_GH": "on"})
         found = self.outward_since(before)
 
         self.assertEqual([(e["action"], e["via"], e["task"], e["url"]) for e in found],
@@ -377,7 +404,7 @@ if (api === 'v1') {
 # The commands only the user, CI, the factory or an Orca precheck runs, with the arguments they need.
 USER_ONLY = ("run --only 1.1", "linear import DIS-1 --task 9.1", "linear receipt 7.1", "intake request.json",
              "delivery-record 7.1 report.json", "snapshot", "orca --pr", "orca-nightly", "ci-judge --range a..b",
-             "ci-protect", "pin 0.31.0", "sandbox-approve")
+             "ci-protect", "pin 0.31.0", "sandbox-approve", "park 1.1 --kind coordinator --reason stalled")
 # Every way an agent could start the engine with one of them: {c} is the command.
 SPELLINGS = (
     "python3 scripts/harness/lib/harness.py {c}",
@@ -480,7 +507,7 @@ LITERAL_PROGRAMS = ("python3 - <<'EOF'\nprint(1)\nEOF", "python3 - <<< 'print(1)
                     "awk '{print $1}' data.txt", "git -c user.name=x log -1", "git config user.name x",
                     "python3 -c \"print(open('scripts/harness/lib/harness.py').read()[:10])\"")
 ALLOWED = ("python3 scripts/harness/lib/harness.py next 1.1 --json", "python3 -B scripts/harness/lib/harness.py contract",
-           "python3 scripts/harness/lib/harness.py escalate 1.1 --reason x",
+           "python3 scripts/harness/lib/harness.py escalate 1.1 --kind product --reason x --recommended y",
            "python3 scripts/harness/lib/harness.py delivery-plan 7.1 --json",
            "python3 scripts/harness/lib/harness.py linear import DIS-1 --task 9.1 --dry-run",
            "python3 scripts/harness/lib/harness.py orca --pr --dry-run",

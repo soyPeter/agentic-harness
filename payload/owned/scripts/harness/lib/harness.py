@@ -29,7 +29,10 @@ Usage:
   harness.py approval-check <pulls.json> <base>..<tip> <branch>   (CI: the merged pull request's approval, ADR-005)
   harness.py signing-check <commit> <true|false>                  (CI: the attest job's signing mode, ADR-005)
   harness.py approve <task-id>                                    (autonomous mode: policy approval of a low-risk spec)
-  harness.py escalate <task-id> --reason <text> [--kind <k>] [--class <failure class>] [--needed <text>]
+  harness.py escalate <task-id> --kind <kind> --reason <text> --recommended <answer> [--needed <text>] [--class <c>]
+                                                                  (a decision for a person; run it bare for the kinds)
+  harness.py park <task-id> --kind <kind> --reason <text> [--needed <text>] [--class <c>] [--recommended <answer>]
+                                                                  (a coordinator's own stop; user-only)
   harness.py escalations [--json]                                 (open escalations for the user)
   harness.py contract [--json]                                    (the factory contract versions served, ADR-008)
   harness.py risk <task-id>
@@ -3325,7 +3328,7 @@ def code_findings(code, label):
 # The commands only the user, CI, an agent factory or an Orca automation's precheck runs. Their dry runs (where they
 # have one) change nothing.
 USER_COMMANDS = ("write-reconcile", "run", "orca", "orca-nightly", "snapshot", "linear", "intake", "delivery-record",
-                 "ci-judge", "ci-protect", "sandbox-approve", "accept-agent-config")
+                 "park", "ci-judge", "ci-protect", "sandbox-approve", "accept-agent-config")
 FIND_EXEC = ("-exec", "-execdir", "-ok", "-okdir")
 PLANNING_COMMANDS = ("orca", "orca-nightly", "linear")
 ENGINE_MODULES = ("harness", "launcher", "thin", "write_journal")
@@ -3343,7 +3346,8 @@ HOOK_REFUSAL = ("harness.py hook is run by the agent CLI around each tool call, 
                 "come from a call that really ran.")
 USER_COMMAND_REFUSAL = ("harness.py %s is for the user, CI, an agent factory or an Orca automation's precheck, not "
                         "agents, however the engine is started: write-reconcile, run, orca, orca-nightly, snapshot, "
-                        "linear, intake, delivery-record, ci-judge, ci-protect, sandbox-approve, accept-agent-config "
+                        "linear, intake, delivery-record, park, ci-judge, ci-protect, sandbox-approve, "
+                        "accept-agent-config "
                         "and pin are theirs.")
 
 
@@ -4443,7 +4447,46 @@ def propose(cls):
     return path
 
 
-def escalate(task, kind, reason, needed=None, cls=None, refresh=True):
+# The decisions an agent may stop for a person to take (harness.py escalate). Any other question is the asker's to
+# decide. The harness's own stops (a round cap, a spend cap, a session that changed nothing) keep their own kinds.
+ESCALATION_KINDS = {
+    "credentials": "a secret, key, login or access the work needs",
+    "spending": "money: a paid service, or a budget or cap to raise",
+    "live-infrastructure": "a change to something running or shared: a merge, a deploy, a CI runner, a repository "
+                           "setting",
+    "irreversible": "an action that can't be undone: deleting data, rewriting history, a migration with no way back",
+    "product": "what the product should do, where the spec, the PRD and the ADRs leave it open or disagree",
+    "approval": "a sign-off the task or the harness reserves for the user: an Approved-by: line, an ADR's acceptance, "
+                "a user-only setting",
+}
+ESCALATION_KIND_NAMES = ", ".join(ESCALATION_KINDS)
+ESCALATION_KIND_TABLE = "".join("  %-20s %s\n" % (name, covers) for name, covers in ESCALATION_KINDS.items())
+ESCALATE_USAGE = ("usage: harness.py escalate <task> --kind <kind> --reason <the question and why you stopped> "
+                  "--recommended <the answer you would give> [--needed <text>] [--class <class>]\n"
+                  "Only these kinds of decision go to a person:\n" + ESCALATION_KIND_TABLE +
+                  "Anything else is yours to decide: with another kind, escalate records the recommended answer as "
+                  "the decision and does not park the task.\n")
+PARK_USAGE = ("usage: harness.py park <task> --kind <kind> --reason <text> [--needed <text>] [--class <class>] "
+              "[--recommended <text>]\n")
+ESCALATION_FLAGS = ("--kind", "--reason", "--recommended", "--needed", "--class")
+ESCALATIONS_HEADER = ("# Escalations\n\nWritten by the harness when an autonomous run needs a human decision. Resolve "
+                      "an entry by acting on it, writing your answer on its Reply: line (the task's next session "
+                      "reads it), setting its status to resolved, and removing the BLOCKED note from the task line "
+                      "in 3-TASKS.md.\n")
+
+
+def one_line(text):
+    return " ".join(str(text).split())
+
+
+def append_escalation(entry):
+    if not ESCALATIONS.exists():
+        ESCALATIONS.write_text(ESCALATIONS_HEADER, encoding="utf-8")
+    with ESCALATIONS.open("a", encoding="utf-8") as handle:
+        handle.write(entry)
+
+
+def escalate(task, kind, reason, needed=None, cls=None, refresh=True, recommended=None):
     """Park task for the user: a BLOCKED note on its line (out of [WIP]) and an entry in escalations.md. A user-only
     command passes refresh=False: run by an agent anyway, its writes must still show as out-of-band changes."""
     cls = cls if cls in FAILURE_CLASSES else failure_class(kind, reason)
@@ -4456,15 +4499,13 @@ def escalate(task, kind, reason, needed=None, cls=None, refresh=True):
         line = re.sub(r"^(\s*[-*]\s+)\[WIP\]", r"\1[ ]", line)
         lines[index] = "%s \u2014 BLOCKED: %s (backbone/escalations.md)" % (line, kind)
         TASKS.write_text("\n".join(lines) + ("\n" if text.endswith("\n") else ""), encoding="utf-8")
-    if not ESCALATIONS.exists():
-        ESCALATIONS.write_text("# Escalations\n\nWritten by the harness when an autonomous run needs a human "
-                               "decision. Resolve an entry by acting on it, setting its status to resolved, and "
-                               "removing the BLOCKED note from the task line in 3-TASKS.md.\n", encoding="utf-8")
-    entry = ("\n## %s Task %s: %s\n\n- Status: open\n- Class: %s\n- Playbook: %s\n- Reason: %s\n- Needed: %s\n"
-             % (stamp, task, kind, cls, FAILURE_CLASSES[cls][0], reason.strip(), needed or "a decision from the user"))
+    # Each value on one line, and Reply: last: text handed to the harness can't pose as an entry or as the user's reply.
+    entry = ("\n## %s Task %s: %s\n\n- Status: open\n- Class: %s\n- Playbook: %s\n- Reason: %s\n- Needed: %s\n%s"
+             "- Reply:\n" % (stamp, one_line(task), one_line(kind), cls, FAILURE_CLASSES[cls][0], one_line(reason),
+                             one_line(needed or "a decision from the user"),
+                             "- Recommended: %s\n" % one_line(recommended) if recommended else ""))
     log_event("escalation", task=task, escalation=kind, failure_class=cls, reason=reason.strip()[:500])
-    with ESCALATIONS.open("a", encoding="utf-8") as handle:
-        handle.write(entry)
+    append_escalation(entry)
     if propose(cls):
         log_event("proposal", failure_class=cls)
     if refresh:
@@ -4566,24 +4607,72 @@ def approve_command(task):
     return 0
 
 
-def escalate_command(argv):
+def record_decision(task, kind, reason, decision):
+    """Record a question that is no decision for a person: the asker's recommended answer stands as the decision, and
+    the task is not parked. The entry has no Class line and its own heading, so it counts neither towards a
+    failure-class proposal nor as an escalation of the task."""
+    log_event("decided", task=task, escalation=kind, reason=reason.strip()[:500], decision=decision.strip()[:500])
+    append_escalation("\n## %s Decided for Task %s: %s\n\n- Status: decided\n- Reason: %s\n- Decision: %s\n"
+                      % (time.strftime("%Y-%m-%d %H:%M"), one_line(task), one_line(kind), one_line(reason),
+                         one_line(decision)))
+    snapshot_refresh()
+
+
+def escalation_request(command, usage, argv, required):
+    """(task, {flag: its text}) from `<task> --flag text...`, or None after saying on stderr what is wrong."""
     if not argv or argv[0].startswith("-"):
-        sys.stderr.write("usage: harness.py escalate <task> --reason <text> [--kind <kind>] [--needed <text>]\n")
-        return 64
+        sys.stderr.write(usage)
+        return None
     task, opts, key = argv[0], {}, None
     for arg in argv[1:]:
-        if arg in ("--reason", "--kind", "--needed", "--class"):
+        if arg in ESCALATION_FLAGS:
             key = arg[2:]
         elif key:
             opts[key] = (opts.get(key, "") + " " + arg).strip()
-    if not opts.get("reason"):
-        sys.stderr.write("escalate: --reason is required\n")
-        return 64
+    missing = [flag for flag in required if not opts.get(flag[2:])]
+    if missing:
+        sys.stderr.write("%s: missing %s\n%s" % (command, ", ".join(missing), usage))
+        return None
     if opts.get("class") and opts["class"] not in FAILURE_CLASSES:
-        sys.stderr.write("escalate: --class must be one of %s\n" % ", ".join(FAILURE_CLASSES))
+        sys.stderr.write("%s: --class must be one of %s\n" % (command, ", ".join(FAILURE_CLASSES)))
+        return None
+    return task, opts
+
+
+def escalate_command(argv):
+    """An agent's question for a person. Only a kind on the closed list parks the task; any other is the asker's to
+    decide, and its recommended answer is recorded as the decision."""
+    request = escalation_request("escalate", ESCALATE_USAGE, argv, ("--kind", "--reason", "--recommended"))
+    if request is None:
         return 64
-    issue = escalate(task, opts.get("kind", "decision"), opts["reason"], opts.get("needed"), opts.get("class"))
+    task, opts = request
+    # A near miss on a kind's spelling still parks: off the list, the asker's own answer would stand for a decision
+    # that is a person's.
+    kind = re.sub(r"[ _]+", "-", opts["kind"].strip().lower())
+    if kind not in ESCALATION_KINDS:
+        record_decision(task, opts["kind"], opts["reason"], opts["recommended"])
+        print("escalate: %s is not a decision for a person, so task %s is not parked. Only these kinds are:\n%s"
+              "Your recommended answer is recorded as the decision in backbone/escalations.md: act on it and continue. "
+              "If the question is one of the kinds above after all, run escalate again with that kind."
+              % (one_line(opts["kind"]), task, ESCALATION_KIND_TABLE))
+        return 0
+    issue = escalate(task, kind, opts["reason"], opts.get("needed"), opts.get("class"),
+                     recommended=opts["recommended"])
     print("escalate: task %s parked as BLOCKED; recorded in backbone/escalations.md%s. Continue with another task."
+          % (task, " and " + issue if issue else ""))
+    return 0
+
+
+def park_command(argv):
+    """A coordinator's own stop (no progress, a worker that died, a merge that can't be made): parked for the user
+    with the kind as given, as the harness parks its own. Agents ask through escalate."""
+    request = escalation_request("park", PARK_USAGE, argv, ("--kind", "--reason"))
+    if request is None:
+        return 64
+    task, opts = request
+    issue = escalate(task, opts["kind"], opts["reason"], opts.get("needed"), opts.get("class"),
+                     recommended=opts.get("recommended"))
+    print("park: task %s parked as BLOCKED; recorded in backbone/escalations.md%s."
           % (task, " and " + issue if issue else ""))
     return 0
 
@@ -4593,13 +4682,34 @@ def escalation_entries():
     found = []
     for entry in re.split(r"(?m)^## ", read(ESCALATIONS))[1:]:
         head = re.match(r"(\S+ \S+) Task (\S+): (.*)$", entry.splitlines()[0])
-        fields = dict((k.lower(), v.strip()) for k, v in re.findall(r"(?m)^- (Status|Class|Playbook|Reason|Needed):"
-                                                                     r"[ \t]*(.*)$", entry))
+        fields = dict((k.lower(), v.strip()) for k, v in re.findall(r"(?m)^- (Status|Class|Playbook|Reason|Needed|"
+                                                                     r"Recommended|Reply):[ \t]*(.*)$", entry))
         found.append({"task": head.group(2) if head else None, "kind": head.group(3).strip() if head else None,
                       "class": fields.get("class"), "playbook": fields.get("playbook"), "reason": fields.get("reason"),
-                      "needed": fields.get("needed"), "status": fields.get("status"),
+                      "needed": fields.get("needed"), "recommended": fields.get("recommended") or None,
+                      "reply": fields.get("reply") or None, "status": fields.get("status"),
                       "at": head.group(1) if head else None})
     return found
+
+
+def task_answers(task):
+    """The user's replies to task's escalations, oldest first: its entries whose Reply: line the user filled in,
+    whatever their status."""
+    return [{key: entry[key] for key in ("kind", "reason", "recommended", "reply", "at")}
+            for entry in escalation_entries() if entry["task"] == task and entry["reply"]]
+
+
+def answers_note(answers):
+    """What a session's prompt ends with when the user replied to the task's escalations ("" when they didn't)."""
+    if not answers:
+        return ""
+    lines = ["", "", "The user answered this task's escalations. Act on each reply, and don't ask the same thing "
+                     "again:"]
+    for answer in answers:
+        lines.append("- Asked (%s): %s" % (answer.get("kind"), answer.get("reason")))
+        lines.append("  Recommended: %s" % (answer.get("recommended") or "none given"))
+        lines.append("  The user's reply: %s" % answer.get("reply"))
+    return "\n".join(lines)
 
 
 def escalations_command(argv=()):
@@ -5063,7 +5173,7 @@ def judge_problems(task, current, max_rounds):
         risks = risk_reasons(task, policy["base"] if policy["base"] != "none" else "")
         if risks:
             return ("Task %s was approved by policy as low-risk, but %s. Escalate it: python3 "
-                    "scripts/harness/lib/harness.py escalate %s --kind approval --reason \"...\""
+                    "scripts/harness/lib/harness.py escalate %s --kind approval --reason \"...\" --recommended \"...\""
                     % (task, "; ".join(risks), task))
     return None
 
@@ -8338,8 +8448,11 @@ def hook_session_start(_data):
                      "or --trust." % profile())
     if autonomous():
         lines.append("AUTONOMOUS MODE: no user is in the loop. Never ask the user; approve low-risk specs with "
-                     "harness.py approve <id>, escalate everything else with harness.py escalate <id> --reason ..., "
-                     "and continue with the next ready task (agent rules section 7).")
+                     "harness.py approve <id>. Only these kinds of decision go to a person: %s. Escalate one with "
+                     "harness.py escalate <id> --kind <kind> --reason ... --recommended <your answer>, and decide "
+                     "anything else yourself (with another kind, escalate records your answer as the decision and "
+                     "doesn't park the task). Then continue with the next ready task (agent rules section 7)."
+                     % ESCALATION_KIND_NAMES)
         if knowledge_root() is not None:
             lines.append("Knowledge source on: the analyst and architect answer the griller's questions from "
                          "backbone/ and the knowledge MCP server (cite vault:<path>); escalate what neither answers.")
@@ -10027,6 +10140,9 @@ def next_step(task, fingerprint=code_fingerprint):
     """What task needs next: {step, role (who does it, or null), command (what to run), ...}."""
     s = task_status(task, fingerprint)
     step = {"task": task, "title": s["title"], "state": s["state"], "change_class": s["change_class"]}
+    answers = task_answers(task)
+    if answers:
+        step["answers"] = answers
     try:
         pending = write_journal_store().pending()
     except write_journal.IndeterminateWrite as exc:
@@ -10310,6 +10426,7 @@ CONTRACT_VERSIONS = (1,)
 CONTRACT_COMMANDS = {
     "next": {"command": "next <task> --json",
              "fields": ["task", "title", "state", "change_class", "step", "role", "progress"],
+             "optional_fields": ["answers"], "answer_fields": ["kind", "reason", "recommended", "reply", "at"],
              "steps": ["define", "grill", "answer", "approve", "start", "test", "implement", "judge", "diagnose",
                        "fix", "review", "finish", "deliver", "delivery-failed", "blocked", "done", "unknown"],
              "step_fields": {"blocked": ["escalations", "needed"], "answer": ["questions", "roles", "needs_user"],
@@ -10325,7 +10442,8 @@ CONTRACT_COMMANDS = {
                            "rounds", "judged_at", "sandbox", "approval", "approval_needed", "suggested_labels",
                            "cost", "denials", "judged_by", "reviewed_by"]},
     "escalations": {"command": "escalations --json", "fields": ["escalations", "by_class"],
-                    "entry_fields": ["task", "kind", "class", "playbook", "reason", "needed", "status", "at"]},
+                    "entry_fields": ["task", "kind", "class", "playbook", "reason", "needed", "recommended", "reply",
+                                     "status", "at"]},
     "intake": {"command": "intake <request.json> --json",
                "request_fields": ["contract", "source", "channel", "message_id", "url", "sender", "sender_verdict",
                                   "received_at", "dedupe_key", "text"],
@@ -10345,6 +10463,7 @@ CONTRACT_EVENTS = {
     "task-start": ["task"], "task-finish": ["task"], "verdict": ["task", "agent", "verdict", "claimed"],
     "review": ["task", "lens", "verdict"], "approval": ["task", "rule", "base"],
     "escalation": ["task", "escalation", "failure_class", "reason"], "proposal": ["failure_class"],
+    "decided": ["task", "escalation", "reason", "decision"],
     "deliver": ["delivery", "branch", "base", "head", "pr", "checks", "findings", "owners"],
     "run-start": ["tasks"], "run-attempt": ["task", "attempt", "exit", "seconds", "state", "cost_usd", "turns"],
     "run-budget": ["scope", "spent", "limit"], "run-session": ["task", "session", "attempt"], "run-halt": [], "run-agent-failed": ["task", "error"], "run-end": ["summary"],
@@ -10780,6 +10899,7 @@ def orca_command(argv):
             "launch_wait": int(os.environ.get("HARNESS_ORCA_LAUNCH_WAIT", "8")),
             "retry_wait": int(os.environ.get("HARNESS_ORCA_RETRY_WAIT", "30")), "here": "--here" in argv, "pr": "--pr" in argv,
             "orca": os.environ.get("HARNESS_ORCA_BIN"),
+            "escalation_kinds": ESCALATION_KIND_NAMES, "answers_note": answers_note,
             "wait_ms": int(value("--wait-ms")) if (value("--wait-ms") or "").isdigit() else 900000,
             "timeout": int(value("--timeout")) if (value("--timeout") or "").isdigit() else 4 * 3600,
             "usage_limit": usage_limit_notice, "fallbacks": round_fallbacks}
@@ -10835,7 +10955,11 @@ Drive Task {task} ("{title}") through the whole pipeline in backbone/8-WORKFLOW.
 - Review: after the judge passes, start one reviewer per lens that `harness.py next {task} --json` lists, all at
   once. A must-fix finding goes to the implementer, then the judge and the reviews again.
 - Record and deliver: the scribe, then mark the task [x] and commit. When `next` says deliver, run the deliverer.
-- When anything needs a human, escalate: python3 scripts/harness/lib/harness.py escalate {task} --reason "..."
+- Only these kinds of decision go to a person: {kinds}. For one of them, escalate:
+  python3 scripts/harness/lib/harness.py escalate {task} --kind <kind> --reason "<the question and why>" \
+--recommended "<the answer you would give>"
+  Anything else is yours to decide: with another kind, `escalate` records your recommended answer as the decision
+  and doesn't park the task.
 Stop when `python3 scripts/harness/lib/harness.py next {task}` says done, or the task is BLOCKED. Do not start other
 tasks."""
 
@@ -10892,7 +11016,8 @@ def retry_brief(task, attempt, attempts, cause, step, started_at):
         lines.append("The harness refused during it: %s. Fix the cause; don't retry the same call."
                      % "; ".join(refused[:5]))
     lines.append("Continue from that step. What the gates already record (the spec, its grill pass and approval, the "
-                 "verdicts) stays valid: don't redo it. If this step can't move forward, escalate it.")
+                 "verdicts) stays valid: don't redo it. If this step can't move forward, escalate it only when a "
+                 "person must take one of the kinds of decision named above; decide anything else yourself.")
     return "\n".join(lines)
 
 
@@ -11519,9 +11644,9 @@ def run_command(argv):
                 break
             resume = ("The task is already [WIP]: resume it." if task_state(task) == "wip"
                       else "The task is pending.")
-            prompt = (RUN_PROMPT.format(task=task, title=title, state=resume)
+            prompt = (RUN_PROMPT.format(task=task, title=title, state=resume, kinds=ESCALATION_KIND_NAMES)
                       + (EXTERNAL_NOTE if values["HARNESS_DELIVER"] == "external" else "") + retry_note).replace(
-                "python3 scripts/harness/lib/harness.py", harness_cli())
+                "python3 scripts/harness/lib/harness.py", harness_cli()) + answers_note(recovery.get("answers"))
             log_path = run_dir / ("%s-%d.log" % (slug(task), attempt))
             started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             session = "%s-%d-%d" % (run_dir.name, os.getpid(), attempt)
@@ -14944,6 +15069,8 @@ def main(argv):
         return approve_command(argv[2])
     if argv[1:2] == ["escalate"]:
         return escalate_command(argv[2:])
+    if argv[1:2] == ["park"]:
+        return park_command(argv[2:])
     if argv[1:2] == ["escalations"]:
         return escalations_command(argv[2:])
     if argv[1:2] == ["contract"]:

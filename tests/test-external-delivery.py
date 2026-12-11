@@ -102,7 +102,7 @@ class ExternalDelivery(unittest.TestCase):
 
     def test_an_escalated_task_gets_a_draft_pr_naming_the_escalation(self):
         self.p.harness("escalate", "7.2", "--reason", "the wording of the error is the user's call",
-                       "--kind", "decision")
+                       "--kind", "product", "--recommended", "keep the wording of the other errors")
         self.p.commit("chore: escalate 7.2")
         try:
             plan = json.loads(self.p.harness("delivery-plan", "7.2", "--json").stdout)
@@ -111,7 +111,7 @@ class ExternalDelivery(unittest.TestCase):
 
         self.assertEqual((plan["ready"], plan["draft"], plan["labels"]), (True, True, {"add": [], "remove": []}))
         self.assertIn("BLOCKED", plan["body"])
-        self.assertIn("decision: the wording of the error is the user's call", plan["body"])
+        self.assertIn("product: the wording of the error is the user's call", plan["body"])
         self.assertIn("No receipt: task 7.2 has no judge pass", plan["body"])
 
     def test_no_plan_names_uncommitted_work(self):

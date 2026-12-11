@@ -60,6 +60,29 @@
   - **Limits.** Codex and OpenCode don't report their own permission denials; their harness refusals are recorded. A
     session that ends without a Stop hook isn't swept.
   - **Tests.** New `tests/test-denials.py`.
+- **An agent may stop for a person only for six kinds of decision, with a recommended answer, and the user's reply
+  reaches the task's next session.** `escalate` took any question, with a free-text kind, and nothing read what the
+  user answered. Plan and audit: `docs/research/2026-11-escalation-taxonomy-and-ci-infra-plan.md`.
+  - **Agents.** `harness.py escalate <task> --kind <kind> --reason <text> --recommended <answer>` parks the task only
+    for `credentials`, `spending`, `live-infrastructure`, `irreversible`, `product` or `approval`. With any other kind
+    it parks nothing: it records the recommended answer as the asker's decision (an entry headed `Decided for Task`,
+    `Status: decided`, and a `decided` event) and tells the agent to act on it and continue. Such an entry is no open
+    escalation, has no failure class and doesn't restart the judge's or griller's rounds. **This changes existing
+    callers:** `escalate` without `--kind` and `--recommended` is now refused (exit 64, the kinds listed, nothing
+    written), and there is no default kind. The runner's prompt, the session-start note, the worker specs,
+    `AGENTS.md` section 7 and `backbone/HOOKS.md` give the new form.
+  - **The user.** An entry in `backbone/escalations.md` now has the asker's `Recommended:` answer and a `Reply:` line.
+    Write the answer there, set the status to resolved and remove the `BLOCKED` note. Every value in an entry is
+    written on one line, so text an agent hands to the command can't pose as an entry or as a reply.
+  - **A coordinator.** `next <task> --json` carries the task's replied entries as `answers` (`kind`, `reason`,
+    `recommended`, `reply`, `at`; no field when nobody replied), on every step. `run` and the Orca coordinator end the
+    session's prompt with each question, its recommendation and the reply. The harness's own stops (round caps, spend
+    caps, a session that changed nothing, tampering, an untrusted request, a failed delivery) keep their kinds and
+    still park. The Orca coordinator's stops move to `harness.py park <task> --kind <kind> --reason <text>
+    [--needed <text>] [--class <class>] [--recommended <text>]`, a user-only command agents can't run.
+  - **Contract.** Version 1, additions only: `recommended` and `reply` on each `escalations --json` entry, `answers`
+    as an optional field of `next` (`optional_fields`, `answer_fields`), and the `decided` event.
+  - **Tests.** New `tests/test-escalation-kinds.py`; `tests/test-factory-contract.py` pins the additions.
 - **Delivery waits for the checks a pull request's workflows register.** In a pilot run the deliverer ran
   `gh pr checks` 2 seconds after `gh pr create`, got "no checks reported", and reported `delivered` with
   `checks: "none"`. The `verify` check appeared 20 seconds later; a red one would have gone unnoticed.
