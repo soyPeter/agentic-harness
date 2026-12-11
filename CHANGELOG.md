@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Plan decisions of 8 December 2026 (docs only).** Pedro accepted ADR-015 for all test paths (`HARNESS_TEST_PATHS`
+  and `HARNESS_ACCEPTANCE_PATHS`); the rule itself is a separate change. The brokered credentials plan is parked, and
+  its provider route policy is in the README: model traffic goes to first-party hosts by default, a router or
+  marketplace host needs a recorded human decision with a pinned upstream list, and zero data retention is a contract
+  term, not a control. Three plans join `docs/research/`: the spec counterexample test and fail-before evidence, both
+  parked, and the skill eval suite, accepted for its CI lint only. No behaviour changed.
 - **Every refusal and permission denial is recorded, and a rephrased refusal is refused.** In a supervised pilot,
   agents retried refused or denied commands in another spelling or through the Read tool, and their final messages
   named 10 of 14 permission denials.
