@@ -22,5 +22,6 @@ updates.
 | [A counterexample test for specs during the grill](2026-11-spec-counterexample-test-plan.md) | Plan | Parked (8 December 2026) until a real spec lets a wrong build through | None yet |
 | [An optional code-like skeleton in the spec's Architecture section](2026-11-structural-skeleton-spec-plan.md) | Plan | Proposed, parked after WP0 | [ADR-016](../adr/ADR-016-structural-skeleton-spec.md) |
 | [One dependency gate for `(after: ...)` task lines](2026-11-task-dependency-gate-plan.md) | Plan | Proposed; implemented in 0.32.0 | [ADR-017](../adr/ADR-017-task-dependency-gate.md) |
+| [Architecture fitness functions: CI guardrail re-check, a TypeScript architecture option, linked gates](2026-12-architecture-fitness-functions-plan.md) | Plan | Proposed (11 December 2026); WP0 audit first | None yet |
 
 A new plan or audit gets a row here in the same pull request.
