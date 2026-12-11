@@ -25,6 +25,12 @@
   - **Agents and docs.** The judge and the reviewer are told what is refused. `8-WORKFLOW.md`, `HOOKS.md` and ADR-008's
     judge-round hygiene amendment say the recorder enforces the rule.
   - **Tests.** New `tests/test-review-substance.py`.
+- **Plan decisions of 8 December 2026 (docs only).** Pedro accepted ADR-015 for all test paths (`HARNESS_TEST_PATHS`
+  and `HARNESS_ACCEPTANCE_PATHS`); the rule itself is a separate change. The brokered credentials plan is parked, and
+  its provider route policy is in the README: model traffic goes to first-party hosts by default, a router or
+  marketplace host needs a recorded human decision with a pinned upstream list, and zero data retention is a contract
+  term, not a control. Three plans join `docs/research/`: the spec counterexample test and fail-before evidence, both
+  parked, and the skill eval suite, accepted for its CI lint only. No behaviour changed.
 - **Every refusal and permission denial is recorded, and a rephrased refusal is refused.** In a supervised pilot,
   agents retried refused or denied commands in another spelling or through the Read tool, and their final messages
   named 10 of 14 permission denials.
@@ -116,6 +122,28 @@
   now say that 0.32.0 implemented them (#101); ADR-011 and ADR-017 stay Proposed. The README's Signals bullet says an
   issue-tracker ticket instead of naming one, and its documentation table no longer lists the `triple` pack; the pack
   and its page are unchanged. No behaviour changed.
+- **A judge or review round that ends at a usage limit runs again on another model family.** Until now the operator
+  had to notice that the named judge was out of usage and rerun the round by hand (PR #99's rule in `8-WORKFLOW.md`).
+  - **Families.** The new user-only setting `HARNESS_AGENT_FAMILIES` (default `claude=anthropic codex=openai`) says
+    which model family each agent CLI runs. A fallback is an installed agent of another family than every agent that
+    ran out and than the implementer's agent. The family that built a change never judges it as a fallback, and an
+    agent the setting does not name is never one.
+  - **Orca coordinator.** When a judge or reviewer worker fails without a verdict and its own error report (Orca's
+    failure reason, the failed `worker_done` text, the last 15 lines of its terminal) holds a usage-limit notice, the
+    coordinator starts the step again on the first allowed family and keeps it for the task, or escalates the task
+    (`permission_denied`) with the reason each family was refused. It logs `usage-limit` and `round-fallback` events.
+    A rate limit, an HTTP 429, an overloaded API and a timeout keep the `tool_timeout` retry.
+  - **Other sessions.** The judge's and the reviewers' stop hooks let an agent stop whose final message is only the
+    notice (at most 400 characters, no verdict) and log the event. `next` then adds `usage_limit`, `retry_on` and a
+    sentence in `needed` to its `judge` or `review` answer, until a verdict of that kind is recorded.
+  - **Evidence.** Judge and review verdicts record the agent CLI that ran the round and its family (`ran_on`), the
+    `verdict` and `review` events carry `family`, and the receipt shows both (`judged_by`, `reviewed_by`, and a first
+    line under VERIFIED). The factory contract declares the new fields and event kinds.
+  - **Limits.** A worker that sits at its CLI's limit notice without ending is left alone. Claude Code runs
+    `StopFailure`, not `Stop`, when a turn ends on an API error; the harness does not wire it. `run` and `ci-judge`
+    start one command each and have no second family. The notices are the ones Claude Code 2.1.339 and Codex 0.174.0
+    print.
+  - **Tests.** New `tests/test-usage-fallback.py`; `tests/fake-orca.py` gained environment switches.
 
 ## 0.32.0 (2026-11-27)
 
