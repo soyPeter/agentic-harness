@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The self-test lints the skill format (tests and docs only).** `tests/skill_lint.py` checks every owned and catalog
+  `SKILL.md` against `backbone/SKILLS.md`: frontmatter first, the four required keys, a `name` equal to the folder and
+  at most 200 lines. It replaces the inline check in `tests/run-tests.sh`, which allowed 220 lines and read only one
+  of two option skills with the same name (`typescript-test` for Jest and for Vitest). Missing numbered steps and a
+  missing error-recovery section only warn. All 24 skills pass; 8 have no numbered steps and none has an
+  error-recovery section. `tests/test-skill-lint.py` tests the lint. No behaviour changed.
 - **A short or unread pass is not recorded.** The workflow said to treat a short or unread review as a failed round,
   but the judge's and the reviewers' recorders recorded a pass whatever its substance.
   - **Short** (the judge). A pass is short when an acceptance criterion of the spec has no `evidence` line in the
