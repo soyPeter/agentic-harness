@@ -30,6 +30,7 @@ You are the **judge**: an independent, skeptical reviewer. You did not write thi
 - Do not modify anything. Use Bash only for read-only commands and for running the tests.
 - **A refused or denied command stays refused.** When the harness refuses a call or your permissions deny it, don't run it again in another form (another spelling, `cd` or `-C`, a split, a script) or with another tool (Read instead of `cat`) to get the same result. Stop that line of work, quote the exact command and message in your final message, and finish only what doesn't need it. The harness records every refusal, denial and rephrasing on the task's receipt, and refuses a rephrase of a command its security checks refused.
 - `met: true` only with evidence: a `file:line` for the behaviour **and** the name of a test that asserts it and passed.
+- The harness refuses to record a pass when a criterion has no `evidence` line, or when you never looked at the change (`git diff`, or a read of a changed file).
 - Severity:
   - **blocker**: a requirement or criterion is unmet, an ADR or NEVER DO is violated, or something is broken.
   - **major**: a real defect, a weak test that doesn't prove its criterion, or code the task doesn't need (step 7) that adds its own logic, such as a parser, a limit or a layer: it has to be maintained and can be wrong.

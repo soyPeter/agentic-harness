@@ -94,6 +94,7 @@ machine-guard|machine guard: what counts as enrolled, the plugin's own check, on
 thin-install|thin init, pin and pre-commit shim (ADR-001)
 properties|properties: a plugin agent gets its role's decisions (needs hypothesis)
 code-fingerprint|same-size edits within an index write's second or keeping the mtime; untracked, ignored, force-added files
+review-substance|a short or unread pass is not recorded: evidence per criterion, a look at the change in the transcript
 sandbox-evidence|receipt: the sandbox each judge pass ran in, and the runner's sandbox backend (ADR-003)
 sandbox-gate|the sandbox each Change-Class needs, at start, finish, verify and run (ADR-003; properties need hypothesis)
 sandbox-external|the external sandbox backend: the wrapper's verbs and report, no secret on argv, the user-only settings (ADR-003; properties need hypothesis)
@@ -107,6 +108,7 @@ intake|intake: provenance, dedupe, the trusted-sender verdict, request text as d
 external-delivery|delivery from a trusted clone: ready-to-deliver, delivery-plan, delivery-record (ADR-008)
 denials|refusals, permission denials and rephrasings: event log, transcript sweep, rephrase refusal, report, receipt
 delivery-checks|delivered with checks "none" while a pushed workflow runs on every pull request is refused, and next isn't done
+usage-fallback|a judge or review round that ends at a usage limit runs again on another model family, or is escalated
 agent-hooks|agents' own hooks record verdicts and keep write scopes
 agent-config|the agent CLIs' own configuration: agents can't change it, a setting that turns the harness off is an error, hooks run python3 -I
 admission|third-party bundles: admission records, revocation, skills that run as they load (ADR-006; properties need hypothesis)
