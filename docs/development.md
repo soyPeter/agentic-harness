@@ -21,6 +21,12 @@
   what the agent wrote there. That job may fail without turning its check red, and its summary lists the failed tests
   and the uid mapping. Rootless Docker isn't supported by the sandbox yet because of that uid mapping on the workspace,
   so the VM the agents run on uses rootful Docker.
+- `tests/skill_lint.py` checks every owned and catalog `SKILL.md` against the format in
+  [SKILLS.md](../payload/owned/backbone/SKILLS.md), and the self-test runs it. These fail it: frontmatter that isn't
+  first, a missing `name`, `description`, `applies-to` or `last-verified`, a `name` that differs from the folder, a
+  `SKILL.md` over 200 lines, a missing Linked skills section, a link to a skill that doesn't exist, and a linked file
+  over 320 lines. Two checks only warn: no numbered steps, and no error-recovery section (a heading that names
+  recovery, troubleshooting or what to do when a step fails). Run it alone with `python3 tests/skill_lint.py`.
 - Bump `VERSION` and add a `CHANGELOG.md` entry for each release. Projects see the version at session start and in `update.sh status`.
 - Keep `payload/owned` stack-neutral. Stack knowledge goes into catalog packs, and every tool or policy choice inside a pack is an option the ADR decides.
 - Never write a literal FILL placeholder (two braces, FILL, colon) into a harness-owned backbone doc, or projects will count it as unfinished setup.

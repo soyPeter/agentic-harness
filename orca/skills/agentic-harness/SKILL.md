@@ -64,6 +64,12 @@ needs `HARNESS_AUTONOMY="autonomous"` in `backbone/harness.conf`, which only the
    tell the user. Don't answer it for them.
 8. **One worktree per task** when tasks run in parallel; each has its own `3-TASKS.md`. Merge finished tasks into
    the base branch before starting tasks that depend on them (`(after: 1.2)` on a task line).
+9. **Pull requests that touch the same module are merged one at a time.** Each pull request's checks ran on its own
+   branch, so two green ones can still break the base together. After the first is merged, update the other branch
+   with the base and wait for its checks before it is merged. Tell the user so when you report the pull requests;
+   under the `triple` and `no-merge` profiles only the user merges. Recommend that the project requires branches to
+   be up to date before merging, or uses a merge queue; the harness changes no forge settings. With `--merge` the
+   built-in coordinator runs this check itself before a task reaches a base that moved.
 
 ## 4. Read the results
 

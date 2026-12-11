@@ -32,6 +32,7 @@ ROLE_STEPS = ("define", "grill", "answer", "test", "implement", "judge", "diagno
               "deliver")
 COMMAND_STEPS = ("approve", "start")
 END_STEPS = ("blocked", "done", "unknown")
+ROUND_ROLES = ("judge", "reviewer")   # the roles whose round may run again on another model family
 WAIT_TYPES = "worker_done,escalation,question,heartbeat"   # heartbeats are only acknowledged
 
 INSTRUCTIONS = {
@@ -144,6 +145,20 @@ def payload_of(message):
         except ValueError:
             payload = {}
     return payload if isinstance(payload, dict) else {}
+
+
+def summarize_test_run(stdout):
+    """One line on a failed `harness.py test-run`, from the JSON object it prints: the command, how it ended and the
+    end of its output. Anything else it printed (no test command is configured) is quoted as it is."""
+    try:
+        run = json.loads(stdout)
+    except ValueError:
+        run = None
+    if not isinstance(run, dict) or "command" not in run:
+        return stdout.strip()[:300]
+    ended = "timed out" if run.get("exit") is None else "exited %s" % run["exit"]
+    tail = " | ".join(" ".join(str(line).split()) for line in run.get("tail") or [] if str(line).strip())
+    return "%s %s%s" % (run["command"], ended, ": " + tail[-400:] if tail else "")
 
 
 class Orca(object):
@@ -278,7 +293,7 @@ class Coordinator(object):
                 entry["prompt_logged"] = True
                 self.log("orca: task %s: the %s worker (%s) waits for an approval in its terminal: %s. Approve it "
                          "there; to stop Orca's own commands from asking each time, see backbone/HOOKS.md (Orca "
-                         "coordinator)." % (entry["task"], entry["role"], self.agent_for(entry["role"]), command[:160]))
+                         "coordinator)." % (entry["task"], entry["role"], entry["agent"], command[:160]))
 
     def failed_workers(self):
         """Active dispatches Orca itself reports as ended without a worker_done (for example a blocked startup)."""
@@ -295,13 +310,15 @@ class Coordinator(object):
 
     # ----------------------------------------------------------------- workers
 
-    def agent_for(self, role):
-        return self.agents.get(role) or self.agents.get("default") or "claude"
+    def agent_for(self, role, task=None):
+        """The agent that runs role: the fallback task took after a usage limit, else the configured one."""
+        fallback = self.tasks.get(task, {}).get("agents", {}).get(role)
+        return fallback or self.agents.get(role) or self.agents.get("default") or "claude"
 
     def start_worker(self, task, spec, role, kind, extra=None):
         info = self.tasks[task]
         spec = spec.replace(VENDORED_CLI, harness_cli(info["path"]))
-        agent = self.agent_for(role)
+        agent = self.agent_for(role, task)
         args = ["orchestration", "worker-start", "--spec", spec, "--worktree", info["selector"],
                 "--task-title", "%s %s: %s" % (kind, task, role)]
         launched = None
@@ -342,6 +359,52 @@ class Coordinator(object):
             self.orca("orchestration", "worker-release", "--dispatch", dispatch)
         except CoordinatorError as exc:
             self.log("orca: release of %s left for you: %s" % (dispatch, exc))
+
+    # ----------------------------------------------------------------- a round that ends at a usage limit
+
+    def limit_notice(self, entry, *texts):
+        """The usage-limit notice in a failed judge or reviewer worker's own error report (texts, and the end of its
+        terminal), or None. Call it before the worker is released: its terminal may close with it."""
+        if entry["kind"] != "step" or entry["role"] not in ROUND_ROLES or not self.opts.get("usage_limit"):
+            return None
+        texts = [text for text in texts if text]
+        if entry.get("handle"):
+            try:
+                tail = find(self.orca("terminal", "read", "--terminal", entry["handle"]), "tail") or []
+            except CoordinatorError:
+                tail = []
+            texts.append("\n".join(tail[-15:]) if isinstance(tail, list) else str(tail))
+        return self.opts["usage_limit"](*texts)
+
+    def out_of_usage(self, task, entry, notice):
+        """entry's round ended at a usage limit without a verdict: start its step again on an agent of another
+        model family, which then keeps the role for this task, or escalate when none may run it. False when the task
+        is settled."""
+        info, role, agent = self.tasks[task], entry["role"], entry["agent"]
+        exhausted = info.setdefault("out_of_usage", {}).setdefault(role, [])
+        exhausted.append(agent)
+        plan = self.opts["fallbacks"](self.agents, role, exhausted)
+        self.event("usage-limit", task=task, role=role, step=entry["step"], agent=agent, family=plan["family"],
+                   error=notice[:200])
+        self.log("orca: task %s: %s (%s)" % (task, plan["summary"], notice))
+        if not plan["retry_on"]:
+            self.harness(info["path"], "park", task, "--kind", "coordinator", "--class", "permission_denied",
+                         "--reason", "%s (%s). No other family may run it: %s" % (plan["summary"], notice,
+                                                                                 plan["refusal"]),
+                         "--needed", plan["needed"])
+            info["outcome"] = "escalated (%s out of usage on %s)" % (role, agent)
+            return False
+        fallback = plan["retry_on"][0]
+        info.setdefault("agents", {})[role] = fallback["agent"]
+        self.event("round-fallback", task=task, role=role, to=fallback["agent"], family=fallback["family"],
+                   **{"from": agent})
+        self.log("orca: task %s: running the %s's round again on %s (%s)"
+                 % (task, role, fallback["agent"], fallback["family"]))
+        # The round never ran: it is neither a repeat of its step nor a worker that succeeded and changed nothing.
+        if (entry["step"], role) in info["steps"]:
+            info["steps"].remove((entry["step"], role))
+        info["last_outcome"] = "out-of-usage"
+        return self.advance(task)
 
     # ----------------------------------------------------------------- the step loop
 
@@ -490,6 +553,7 @@ class Coordinator(object):
         outcome = str(find(payload_of(message), "outcome") or "").lower()
         self.tasks[task]["last_outcome"] = outcome
         summary = (message.get("body") or "").strip()
+        notice = self.limit_notice(entry, summary) if outcome == "failed" else None
         self.release(dispatch)
         self.event("orca-worker", task=task, role=entry["role"], worker=entry["kind"], agent=entry.get("agent"),
                    outcome=outcome or "none", seconds=int(time.time() - entry.get("started", time.time())))
@@ -503,6 +567,11 @@ class Coordinator(object):
             return
         self.log("orca: task %s: %s worker finished (%s)%s" % (task, entry["role"], outcome or "no outcome",
                                                               ": " + summary[:200] if outcome == "failed" else ""))
+        # When next names another step, the round recorded a verdict after all.
+        if notice and self.next_step(task).get("step") == entry.get("step"):
+            if not self.out_of_usage(task, entry, notice):
+                self.start_next()
+            return
         if entry.get("step") == "finish":
             self.finish(task)
             self.start_next()
@@ -587,6 +656,7 @@ class Coordinator(object):
             # After the mailbox: a worker that reported has settled already; these ended without a report.
             for dispatch, why in self.failed_workers():
                 entry = self.active.pop(dispatch)
+                notice = self.limit_notice(entry, why)
                 self.release(dispatch)
                 task = entry["task"]
                 self.event("orca-worker", task=task, role=entry["role"], worker=entry["kind"], agent=entry.get("agent"),
@@ -597,6 +667,9 @@ class Coordinator(object):
                     self.event("orca-recovery", task=task, failure_class="indeterminate_write", outcome="parked")
                     self.log("orca: task %s: indeterminate write; reconcile or park, no worker retry" % task)
                     self.tasks[task]["outcome"] = "parked (indeterminate_write)"
+                    continue
+                if notice and recovery.get("step") == entry.get("step"):
+                    self.out_of_usage(task, entry, notice)
                     continue
                 # Playbook for tool_timeout: a worker that died gets one more try after a pause, then is escalated.
                 retries = self.tasks[task].setdefault("retries", {})
@@ -611,7 +684,7 @@ class Coordinator(object):
                         self.start_next()
                     continue
                 self.harness(self.tasks[task]["path"], "park", task, "--kind", "coordinator", "--reason",
-                             "the %s worker (%s) failed: %s" % (entry["role"], self.agent_for(entry["role"]), why),
+                             "the %s worker (%s) failed: %s" % (entry["role"], entry["agent"], why),
                              "--class", "tool_timeout", "--needed", "a look at that agent in this worktree (trust, login, configuration)")
                 self.tasks[task]["outcome"] = "escalated (%s worker failed: %s)" % (entry["role"], why)
             self.start_next()
@@ -665,31 +738,35 @@ class Coordinator(object):
         return set(lock.get("files") or {}) | {"backbone/.harness-lock.json"}
 
     def merge(self, task):
-        """--merge: bring a finished task's branch into the base branch, so the tasks after it build on it. Returns
-        True when an integration worker was started (the task's code conflicts with what the base has gained)."""
+        """--merge: bring a finished task's branch into the base branch, so the tasks after it build on it. The base
+        only gains a branch that holds every commit of the base: when the base has commits the branch lacks, the
+        branch is integrated with the base in its worktree first, and merged only after the tests passed on the
+        combined code. A base that did not move is merged without another test run. Returns True when an integration
+        worker was started (the task's code conflicts with what the base has gained)."""
         info = self.tasks[task]
         if self.git(self.root, "status", "--porcelain", "--untracked-files=no").stdout.strip():
             info["outcome"] += "; not merged: the base checkout has uncommitted changes"
             return False
         self.renumber_adrs(task)
-        message = "chore: merge task %s (%s)" % (task, info["branch"])
-        merged = self.git(self.root, "merge", "--no-ff", "-m", message, info["branch"])
+        base = self.git(self.root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        base_head = self.git(self.root, "rev-parse", "HEAD").stdout.strip()
+        if self.git(self.root, "merge-base", "--is-ancestor", base_head, info["branch"]).returncode != 0:
+            # Integrate again while the base keeps moving (other tasks merged in meanwhile), up to 3 times.
+            if info.get("integrated_at") != base_head and info.get("integrations", 0) < 3:
+                return self.integrate(task)
+            info["outcome"] += "; not merged: the branch still lacks commits of %s after %d integration(s)" % (
+                base, info.get("integrations", 0))
+            return False
+        merged = self.git(self.root, "merge", "--no-ff", "-m", "chore: merge task %s (%s)" % (task, info["branch"]),
+                          info["branch"])
         if merged.returncode != 0:
-            remaining = self.resolve_conflicts(self.root, task, base_stage=2)
-            if remaining:
-                self.git(self.root, "merge", "--abort")
-                base_head = self.git(self.root, "rev-parse", "HEAD").stdout.strip()
-                # Integrate again while the base keeps moving (other tasks merged in meanwhile), up to 3 times.
-                if info.get("integrated_at") != base_head and info.get("integrations", 0) < 3:
-                    return self.integrate(task)
-                info["outcome"] += "; not merged: code conflicts remain in %s" % ", ".join(remaining[:5])
-                return False
-            if not self.commit_merge(self.root, message):
-                self.git(self.root, "merge", "--abort")
-                info["outcome"] += "; not merged: the merge commit was refused"
-                return False
-            self.log("orca: task %s: resolved the backbone and harness conflicts" % task)
-        info["outcome"] += "; merged into %s" % self.git(self.root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+            # The branch holds the base, so this is no conflict: an untracked file in the base checkout can block it.
+            self.git(self.root, "merge", "--abort")
+            info["outcome"] += "; not merged: %s" % " ".join((merged.stdout + merged.stderr).split())[:200]
+            return False
+        info["outcome"] += "; merged into %s" % base
+        if info.get("integrations"):
+            info["outcome"] += " after the tests passed on the combined code"
         self.event("orca-merge", task=task, integrations=info.get("integrations", 0))
         self.log("orca: task %s merged" % task)
         return False
@@ -716,7 +793,7 @@ class Coordinator(object):
         if merged.returncode != 0 and not self.git(info["path"], "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip():
             self.log("orca: task %s: not synced with %s: %s" % (task, base, (merged.stdout + merged.stderr).strip()[:200]))
             return
-        if merged.returncode != 0 and self.resolve_conflicts(info["path"], task, base_stage=3):
+        if merged.returncode != 0 and self.resolve_conflicts(info["path"], task):
             self.git(info["path"], "merge", "--abort")
             self.log("orca: task %s: not synced with %s (code conflicts; integrated at merge time)" % (task, base))
             return
@@ -766,9 +843,10 @@ class Coordinator(object):
             self.log("orca: task %s: renumbered %s (another task took the number)" % (task, ", ".join(renamed)))
 
     def integrate(self, task):
-        """The task's code conflicts with what the base gained meanwhile (parallel tasks built the same module).
-        Merge the base into the task's branch in its worktree, resolve what the harness can, and hand the remaining
-        code conflicts to an implementer worker; the result must pass the tests before the task is merged."""
+        """The base gained commits the task's branch lacks (other tasks were merged meanwhile), so nobody has tested
+        the two together. Merge the base into the task's branch in its worktree and resolve what the harness can.
+        Code conflicts (parallel tasks built the same module) go to an implementer worker first; either way the
+        result must pass the tests before the task is merged. Returns True when that worker was started."""
         info = self.tasks[task]
         info["integrations"] = info.get("integrations", 0) + 1
         self.event("orca-integrate", task=task)
@@ -776,7 +854,7 @@ class Coordinator(object):
         base = self.git(self.root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         message = "chore: merge %s into task %s" % (base, task)
         self.git(info["path"], "merge", "--no-ff", "--no-commit", base)
-        remaining = self.resolve_conflicts(info["path"], task, base_stage=3)
+        remaining = self.resolve_conflicts(info["path"], task)
         self.harness(info["path"], "snapshot")
         if not remaining:
             return self.finish_integration(task, message)
@@ -798,6 +876,9 @@ class Coordinator(object):
         return True
 
     def finish_integration(self, task, message):
+        """Commit the integration in the task's worktree and run the tests on the combined code. A green run goes on
+        to the merge; a red one escalates the task with the failing output, and the base stays as it was. Returns
+        True when the base moved again and another integration worker was started."""
         info = self.tasks[task]
         left = [f for f in info.get("conflicts") or []
                 if (info["path"] / f).exists() and "<<<<<<<" in (info["path"] / f).read_text(encoding="utf-8",
@@ -814,7 +895,7 @@ class Coordinator(object):
         self.harness(info["path"], "snapshot")
         tests = self.harness(info["path"], "test-run")
         if tests.returncode != 0:
-            self.escalate_integration(task, "the tests fail after integrating: %s" % tests.stdout.strip()[:300])
+            self.escalate_integration(task, "the tests fail after integrating: %s" % summarize_test_run(tests.stdout))
             return False
         self.log("orca: task %s: integrated with the base; the tests pass" % task)
         info["outcome"] = "done"
@@ -856,14 +937,15 @@ class Coordinator(object):
                 entries[key] = entry
         return head.rstrip("\n") + "\n\n" + "\n".join(e.rstrip("\n") + "\n" for e in (entries[k] for k in order))
 
-    def resolve_conflicts(self, cwd, task, base_stage):
-        """Resolve the conflicts the harness understands, in checkout cwd: harness-owned files take the base's
-        version; 3-TASKS.md takes the base's list with this task marked [x]; the memory and decision logs keep both
-        sides; escalations.md is merged by entry. Returns the conflicted files left over (code). base_stage is git's
-        stage of the base side: 2 when merging into the base, 3 when merging the base into the task's branch."""
+    def resolve_conflicts(self, cwd, task):
+        """Resolve the conflicts the harness understands, in the task's checkout cwd, while the base is being merged
+        into the task's branch: harness-owned files take the base's version; 3-TASKS.md takes the base's list with
+        this task marked [x]; the memory and decision logs keep both sides; escalations.md is merged by entry.
+        Returns the conflicted files left over (code)."""
         cwd = Path(cwd)
         conflicted = [n for n in self.git(cwd, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if n]
-        task_stage = 5 - base_stage
+        # git's stages in that merge: 2 ("ours") is the task's branch, 3 ("theirs") is the base.
+        task_stage, base_stage = 2, 3
         owned = self.harness_owned()
         git_dir = Path(self.git(cwd, "rev-parse", "--absolute-git-dir").stdout.strip())
         remaining = []
@@ -871,7 +953,7 @@ class Coordinator(object):
             path = cwd / name
             show = lambda stage, name=name: self.git(cwd, "show", ":%d:%s" % (stage, name)).stdout
             if name in owned:
-                self.git(cwd, "checkout", "--ours" if base_stage == 2 else "--theirs", "--", name)
+                self.git(cwd, "checkout", "--theirs", "--", name)
             elif name == "backbone/3-TASKS.md":
                 path.write_text(re.sub(r"(?m)^(\s*[-*]\s+)\[[^\]]*\](\s*\**Task %s\b)" % re.escape(task), r"\1[x]\2",
                                        show(base_stage), count=1), encoding="utf-8")

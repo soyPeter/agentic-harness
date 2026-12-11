@@ -24,7 +24,7 @@ This repository's own enrollment keeps two project ADRs in [backbone/adr/](../..
 | [ADR-012](ADR-012-model-change-instruction-review.md) | Review carried-over instructions when an agent model changes | Proposed | 2026-11-13 | [Model-change review](../research/2026-11-model-change-instruction-review-plan.md) |
 | [ADR-013](ADR-013-orca-self-rollout.md) | Roll out harness changes through pinned gates and human-merged waves | Accepted | 2026-11-13, accepted 2026-11-23 | [Orca self-rollout](../research/2026-11-orca-self-rollout-plan.md) |
 | [ADR-014](ADR-014-pr-body-reviewer-opener.md) | Keep human-action items visible in reviewer-first PR bodies | Proposed | 2026-11-13 | [PR body opener](../research/2026-11-pr-body-reviewer-opener-plan.md) |
-| [ADR-015](ADR-015-refactor-test-change-risk.md) | Escalate refactors that change tests for human approval | Proposed | 2026-11-13 | [Refactor test change](../research/2026-11-refactor-class-test-change-plan.md) |
+| [ADR-015](ADR-015-refactor-test-change-risk.md) | Escalate refactors that change tests for human approval | Accepted | 2026-11-13, accepted 2026-12-08 | [Refactor test change](../research/2026-11-refactor-class-test-change-plan.md) |
 | [ADR-016](ADR-016-structural-skeleton-spec.md) | Keep structural spec skeletons parked pending relevant evidence | Proposed | 2026-11-13 | [Structural skeleton](../research/2026-11-structural-skeleton-spec-plan.md) |
 | [ADR-017](ADR-017-task-dependency-gate.md) | Apply one computed task-dependency rule across start and selection paths | Proposed | 2026-11-13 | [Task dependency gate](../research/2026-11-task-dependency-gate-plan.md) |
 

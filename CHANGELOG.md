@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **The self-test lints the skill format (tests and docs only).** `tests/skill_lint.py` checks every owned and catalog
+  `SKILL.md` against `backbone/SKILLS.md`: frontmatter first, the four required keys, a `name` equal to the folder and
+  at most 200 lines. It replaces the inline check in `tests/run-tests.sh`, which allowed 220 lines and read only one
+  of two option skills with the same name (`typescript-test` for Jest and for Vitest). Missing numbered steps and a
+  missing error-recovery section only warn. All 24 skills pass; 8 have no numbered steps and none has an
+  error-recovery section. `tests/test-skill-lint.py` tests the lint. No behaviour changed.
+- **A short or unread pass is not recorded.** The workflow said to treat a short or unread review as a failed round,
+  but the judge's and the reviewers' recorders recorded a pass whatever its substance.
+  - **Short** (the judge). A pass is short when an acceptance criterion of the spec has no `evidence` line in the
+    report's `criteria`. The judge's instructions already ask for evidence with every `met: true`.
+  - **Unread** (the judge and every review lens). A pass is unread when the agent's own transcript shows no look at
+    the change: no call that ran and is a Read or Grep of a changed file, a Bash command that only reads files and
+    names one, or a `git diff`, a `git show` or a `git log -p`, whatever assignment or runner it starts with
+    (`GIT_PAGER=cat`, `timeout 60`). A diff or show that prints none of the change's lines (`--stat`, `--name-only`,
+    `--raw`, `--quiet`, `-s` and the like, without `-p`) is no look. The changed files are the receipt's CHANGED
+    outside `backbone/`. A session that plays the role through `HARNESS_ROLE`, as every role does under the
+    coordinator, is checked on its own transcript, the session's.
+  - **The refusal.** Like a pass over an untracked file, nothing is recorded. The recorder logs a `verdict-refused`
+    event with `short` (the AC ids) and `unread` (the changed files, at most 10), names them in its message and says
+    to run the judge, or that lens's review, again. For the judge this happens before it runs `HARNESS_TEST_CMD`. A
+    `fail` is recorded as before, and `HARNESS_JUDGE_GATE="off"` turns both checks off.
+  - **Limits.** The unread check needs the agent's whole transcript in Claude Code's format (a subagent's own, or the
+    session's without the subagent entries older Claude Code versions kept in it). It does not run for Codex and
+    OpenCode, without a transcript file, for one longer than 8 MiB or without an assistant entry, or when nothing
+    outside `backbone/` changed. Report length, the number of findings and the summary are not measured: an
+    honest pass on a one-line docs change has no findings and a one-line summary.
+  - **Agents and docs.** The judge and the reviewer are told what is refused. `8-WORKFLOW.md`, `HOOKS.md` and ADR-008's
+    judge-round hygiene amendment say the recorder enforces the rule.
+  - **Tests.** New `tests/test-review-substance.py`.
+- **Plan decisions of 8 December 2026 (docs only).** Pedro accepted ADR-015 for all test paths (`HARNESS_TEST_PATHS`
+  and `HARNESS_ACCEPTANCE_PATHS`); the rule itself is a separate change. The brokered credentials plan is parked, and
+  its provider route policy is in the README: model traffic goes to first-party hosts by default, a router or
+  marketplace host needs a recorded human decision with a pinned upstream list, and zero data retention is a contract
+  term, not a control. Three plans join `docs/research/`: the spec counterexample test and fail-before evidence, both
+  parked, and the skill eval suite, accepted for its CI lint only. No behaviour changed.
 - **Every refusal and permission denial is recorded, and a rephrased refusal is refused.** In a supervised pilot,
   agents retried refused or denied commands in another spelling or through the Read tool, and their final messages
   named 10 of 14 permission denials.
@@ -78,6 +113,19 @@
   create. Ignored files (`.gitignore`, `.git/info/exclude`, the global excludes file) never counted. Tests: a new
   `UntrackedFiles` class in `tests/test-code-fingerprint.py`; the fixtures that record a judge or review pass now stage
   the files they judge first.
+- **`orca --merge` runs the tests on the combined code before merging onto a base that moved.** The coordinator
+  tested a finished task together with the base only after a code conflict. A parallel task that merged cleanly onto a
+  base that had gained another task was never tested in combination, so two tasks that changed different files could
+  each be green and break the base together. Now, when the base has commits the task's branch lacks, the coordinator
+  merges the base into the branch in the task's worktree, commits that and runs `HARNESS_TEST_CMD` there. A green run
+  is merged, and the task's outcome says so. A red run escalates the task at once (kind `integration`) with the test
+  command, its exit code and the end of its output, and the base stays as it was. Nothing changes when the base did
+  not move: the branch is merged with no extra test run. The backbone conflicts of parallel tasks (`3-TASKS.md`, the
+  logs, harness-owned files, `escalations.md`) are now resolved in the task's worktree, no longer in the base checkout.
+  Pull-request delivery has no such check, so `backbone/HOOKS.md`, rule 9 of the Orca skill and ADR-013's
+  implementation note say to merge pull requests that touch the same module one at a time. This is option B of
+  `docs/research/2026-11-parallel-task-scope-and-assembly-plan.md`, accepted on 8 Dec 2026; option C (declared write
+  scope) is deferred. Tests: new `tests/test-orca-assembly.py`.
 - **An external sandbox backend for `run` (ADR-003 amendment, accepted 2026-12-06).** For machines where the
   runner can reach Docker only through a root-owned program.
   - **Setup.** Set `HARNESS_SANDBOX_BACKEND="external"`, `HARNESS_SANDBOX_START="on"` and the new user-only
@@ -96,6 +144,16 @@
     the sandbox, the backend with `HARNESS_SANDBOX_START` off.
   - **Unchanged.** `devcontainer` stays the default, as it was.
   - **Tests.** New `tests/test-sandbox-external.py`.
+- **A refactor that changes an existing test is no longer low-risk (ADR-015).** A `Change-Class: refactor` change
+  that modifies, deletes or moves a test file the base commit already had is not low-risk. Its reason reads
+  `Change-Class refactor doesn't cover a change to tests: <files>`. A test file is a path matching
+  `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`. `approve` escalates a refactor whose working tree already
+  changes such a test since `HEAD`, the judge gate refuses to finish a policy-approved one that does, and the
+  receipt lists the reason and suggests `risk:elevated`. A test file the change adds doesn't count, because every
+  task names its acceptance criterion ids in a test file. While `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`
+  is not a valid regex, every changed file the base had counts as a test. `docs`, `feature` and `schema` work
+  behaves as before, and so does a refactor the user approved. New cases in `tests/test-change-class.py`
+  (`DiffRisk`, `Moves` and a property in `ChangeProperties`).
 - **The sandbox's end-to-end test runs on Linux in CI (CI and docs only).** A new `sandbox-e2e` workflow runs
   `tests/test-sandbox-egress.py` with `HARNESS_E2E=1` on Ubuntu, on the runner's Docker and on rootless Docker, nightly,
   by hand and on pull requests that change the sandbox. It needs no secret and is not a required check. Every check
@@ -116,6 +174,28 @@
   now say that 0.32.0 implemented them (#101); ADR-011 and ADR-017 stay Proposed. The README's Signals bullet says an
   issue-tracker ticket instead of naming one, and its documentation table no longer lists the `triple` pack; the pack
   and its page are unchanged. No behaviour changed.
+- **A judge or review round that ends at a usage limit runs again on another model family.** Until now the operator
+  had to notice that the named judge was out of usage and rerun the round by hand (PR #99's rule in `8-WORKFLOW.md`).
+  - **Families.** The new user-only setting `HARNESS_AGENT_FAMILIES` (default `claude=anthropic codex=openai`) says
+    which model family each agent CLI runs. A fallback is an installed agent of another family than every agent that
+    ran out and than the implementer's agent. The family that built a change never judges it as a fallback, and an
+    agent the setting does not name is never one.
+  - **Orca coordinator.** When a judge or reviewer worker fails without a verdict and its own error report (Orca's
+    failure reason, the failed `worker_done` text, the last 15 lines of its terminal) holds a usage-limit notice, the
+    coordinator starts the step again on the first allowed family and keeps it for the task, or escalates the task
+    (`permission_denied`) with the reason each family was refused. It logs `usage-limit` and `round-fallback` events.
+    A rate limit, an HTTP 429, an overloaded API and a timeout keep the `tool_timeout` retry.
+  - **Other sessions.** The judge's and the reviewers' stop hooks let an agent stop whose final message is only the
+    notice (at most 400 characters, no verdict) and log the event. `next` then adds `usage_limit`, `retry_on` and a
+    sentence in `needed` to its `judge` or `review` answer, until a verdict of that kind is recorded.
+  - **Evidence.** Judge and review verdicts record the agent CLI that ran the round and its family (`ran_on`), the
+    `verdict` and `review` events carry `family`, and the receipt shows both (`judged_by`, `reviewed_by`, and a first
+    line under VERIFIED). The factory contract declares the new fields and event kinds.
+  - **Limits.** A worker that sits at its CLI's limit notice without ending is left alone. Claude Code runs
+    `StopFailure`, not `Stop`, when a turn ends on an API error; the harness does not wire it. `run` and `ci-judge`
+    start one command each and have no second family. The notices are the ones Claude Code 2.1.339 and Codex 0.174.0
+    print.
+  - **Tests.** New `tests/test-usage-fallback.py`; `tests/fake-orca.py` gained environment switches.
 
 ## 0.32.0 (2026-11-27)
 
