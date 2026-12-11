@@ -54,3 +54,36 @@ Linear's launch on 9 Dec 2026 added team-scoped MCP access (3 Dec) and documents
 ## Decision needed
 
 Whether to run WP0. It is read only and takes minutes, but someone with access to the key settings has to do it.
+
+## Addendum 2026-12-11: Uber Vibe as a reference design
+
+- **Status:** Proposed, evidence only. It changes none of the options, work packages or the decision above. It is not permission to change code.
+- **Source:** Uber Engineering, "From Prompt to Solution: The Platform Behind 30,000 AI-Built Apps at Uber" (https://www.uber.com/us/en/blog/ai-vibe-coding/, 10 Dec 2026, read in full on 2026-12-11). KB note: `60-AI/Research/ai-Uber-Vibe-Internal-App-Platform-MCP-Gateway-2026-12.md` (branch `soyPeter/uber-vibe-platform-note-2026-12-11`). Uber's figures are self-reported. It published no code.
+
+### What Uber does
+
+- An app holds no credential for company data. Each call goes through the MCP Gateway as the person using the app, and the service applies that person's permissions. A call with no verified person is refused.
+- Uber's own agents get the asker's permissions. The support bot is refused every admin action.
+- An agent cannot delete or transfer an app. The tool only records a request. The person confirms in a direct message within 30 minutes, or nothing happens.
+
+### What the harness already does (code read at `c07f239`, not executed)
+
+- **Unverified requests are refused.** `intake` and `linear import` take a `sender_verdict`. An `untrusted` request is recorded and escalated, and a person approves the spec before anything builds (`harness.py`, the untrusted-sender check near line 4079 and the intake handlers near lines 13470 and 13723).
+- **No closing of tickets.** `target_state()` in `linear.py` refuses completed and canceled states. The receipt comment says only a human merges and closes.
+- **Destructive commands are blocked, not confirmed.** `guardrails.core.conf` blocks `git reset --hard`, force push, `--no-verify`, `DROP` and `TRUNCATE`. The user can still run them.
+- **Outward writes are journaled.** `journaled_write` and the `outward` events record Linear comments and state moves, pushes, PRs and issue creation.
+
+### The difference and the one small gap
+
+- **Difference.** The harness holds one standing personal key. Uber holds none. This is the gap the plan's options A, B and C already address, so the Uber post only supports the direction of B (own identity) or A (smaller key).
+- **Gap with evidence.** The `outward` events for `linear-comment`, `linear-state`, `push`, `pr-create` and `issue-create` log the task and `via`, not who asked (field list near line 10085 of `harness.py`). The requester is in the task's `## Source` section, so it can be joined by task id. Under option A the comment author in Linear is the key owner, and the comment body names only the task. Someone reading Linear alone cannot see who asked.
+- **Proposed addition to WP2, only if option A is chosen:** put the requester (sender and door, from the `## Source` section) in the receipt comment body, and add it to the `outward` field list. Test that a task with no `## Source` section still posts, with the requester shown as unknown. Low priority.
+
+### Not adopted
+
+- A recorded-request-then-confirm step for Linear state moves. The harness already refuses closing states, so a confirm would add a human step to an action that cannot do the harmful thing. Revisit only if the factory gets rights to close tickets. ADR-008 describes the factory's merge rights as living outside this repository.
+- Per-person passthrough. The harness runs for one maintainer, and Linear does not offer per-person delegation to a key. It would also need Uber-style services that enforce access per person.
+
+### Evidence limits
+
+One company, internal tools only, no failure or incident data. I did not check how Linear agent users handle attribution, which WP3 covers.
