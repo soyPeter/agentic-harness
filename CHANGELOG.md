@@ -108,6 +108,16 @@
     the sandbox, the backend with `HARNESS_SANDBOX_START` off.
   - **Unchanged.** `devcontainer` stays the default, as it was.
   - **Tests.** New `tests/test-sandbox-external.py`.
+- **A refactor that changes an existing test is no longer low-risk (ADR-015).** A `Change-Class: refactor` change
+  that modifies, deletes or moves a test file the base commit already had is not low-risk. Its reason reads
+  `Change-Class refactor doesn't cover a change to tests: <files>`. A test file is a path matching
+  `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`. `approve` escalates a refactor whose working tree already
+  changes such a test since `HEAD`, the judge gate refuses to finish a policy-approved one that does, and the
+  receipt lists the reason and suggests `risk:elevated`. A test file the change adds doesn't count, because every
+  task names its acceptance criterion ids in a test file. While `HARNESS_TEST_PATHS` or `HARNESS_ACCEPTANCE_PATHS`
+  is not a valid regex, every changed file the base had counts as a test. `docs`, `feature` and `schema` work
+  behaves as before, and so does a refactor the user approved. New cases in `tests/test-change-class.py`
+  (`DiffRisk`, `Moves` and a property in `ChangeProperties`).
 - **The sandbox's end-to-end test runs on Linux in CI (CI and docs only).** A new `sandbox-e2e` workflow runs
   `tests/test-sandbox-egress.py` with `HARNESS_E2E=1` on Ubuntu, on the runner's Docker and on rootless Docker, nightly,
   by hand and on pull requests that change the sandbox. It needs no secret and is not a required check. Every check
