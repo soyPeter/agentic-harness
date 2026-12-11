@@ -87,11 +87,26 @@ When the user sets `HARNESS_AUTONOMY="autonomous"` (user-only), no human answers
 | The user adds `Approved-by:` | `python3 scripts/harness/lib/harness.py approve <id>`. The harness approves a valid, grilled spec only if it is low-risk; otherwise it escalates the task itself. |
 | The user accepts an ADR | A task on a Proposed ADR is escalated by `approve`; tasks on accepted ADRs go on. |
 | Judge fails `HARNESS_JUDGE_MAX_ROUNDS` times: ask the user | The judge's recorder escalates automatically; so does the griller's after `HARNESS_GRILL_MAX_ROUNDS` fails. |
-| Another task is `[WIP]`, or a command is blocked: ask the user | Escalate: `python3 scripts/harness/lib/harness.py escalate <id> --reason "<what and why>" --needed "<the decision>"` |
+| Another task is `[WIP]`, or a command is blocked: ask the user | If a person must decide (one of the six kinds below), escalate: `python3 scripts/harness/lib/harness.py escalate <id> --kind <kind> --reason "<the question and why you stopped>" --recommended "<the answer you would give>"`. Anything else you decide yourself. |
 
 An escalation parks the task: it leaves `[WIP]` with a `BLOCKED:` note and gets an entry in `backbone/escalations.md` (and a GitHub issue when `HARNESS_ESCALATE_GH="on"`). Then **continue with the next ready task**. Never wait for an answer, and never clear a `BLOCKED` note. Only the user does that, after resolving the entry.
 
-**Risk.** Only a `Change-Class: docs` or `refactor` spec can be low-risk: `feature` and `schema` work (and a spec without the line, which counts as `feature`) always goes to the user. A spec is also not low-risk if it mentions a `HARNESS_RISK_TERMS` term (authentication, secrets, payments, personal data, migrations, breaking or public API changes, ...), names a `HARNESS_RISK_PATHS` path, or references an ADR that isn't Accepted. A policy approval records the base commit. If the change later touches a sensitive path or more than `HARNESS_RISK_MAX_FILES` files, or a `docs` change touches anything but documentation, the judge gate refuses to finish the task until it is escalated. Check with `harness.py risk <id>`.
+Only six kinds of decision go to a person, each with the answer you recommend. `escalate` refuses a question without `--kind` or `--recommended`.
+
+| Kind | What it covers |
+|---|---|
+| `credentials` | A secret, key, login or access the work needs |
+| `spending` | Money: a paid service, or a budget or cap to raise |
+| `live-infrastructure` | A change to something running or shared: a merge, a deploy, a CI runner, a repository setting |
+| `irreversible` | An action that can't be undone: deleting data, rewriting history, a migration with no way back |
+| `product` | What the product should do, where the spec, the PRD and the ADRs leave it open or disagree |
+| `approval` | A sign-off the task or the harness reserves for the user: an `Approved-by:` line, an ADR's acceptance, a user-only setting |
+
+Anything else is yours to decide. With any other kind, `escalate` doesn't park the task: it records your recommended answer as the decision in `backbone/escalations.md`. Act on it and continue.
+
+The user answers on the entry's `Reply:` line. The task's next session gets that reply, in its prompt and as `answers` in `harness.py next <id> --json`: act on it, and don't ask the same thing again.
+
+**Risk.** Only a `Change-Class: docs` or `refactor` spec can be low-risk: `feature` and `schema` work (and a spec without the line, which counts as `feature`) always goes to the user. A spec is also not low-risk if it mentions a `HARNESS_RISK_TERMS` term (authentication, secrets, payments, personal data, migrations, breaking or public API changes, ...), names a `HARNESS_RISK_PATHS` path, or references an ADR that isn't Accepted. A policy approval records the base commit. If the change later touches a sensitive path or more than `HARNESS_RISK_MAX_FILES` files, or a `docs` change touches anything but documentation, or a `refactor` change modifies, deletes or moves a test that was already there (a test file it adds is fine), the judge gate refuses to finish the task until it is escalated. Check with `harness.py risk <id>`.
 
 **Runner.** The user or a scheduled job may drive tasks with `harness.py run`: one fresh session per task, with the prompt saying which task. Work only on that task, and end the session when it is `[x]` and committed, or BLOCKED. Never start the runner yourself.
 

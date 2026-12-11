@@ -1,6 +1,7 @@
 # Proposed plan: a refactor change that edits tests is not low-risk
 
-- **Status:** Proposed. Not accepted, not implemented, and not permission to change any gate, hook or test.
+- **Status:** Accepted on 2026-12-08: option B, for all test paths ([ADR-015](../adr/ADR-015-refactor-test-change-risk.md)). This record builds nothing; the rule is its own reviewed change.
+- **Human decision recorded (8 Dec 2026, Pedro, on Dev's item about the open harness plans):** asked "Accept ADR-015, so a refactor that edits tests needs your approval?", Pedro answered "Accept, all test paths". That answers decisions 1 and 2 under "Decisions needed".
 - **Date:** 2026-11-12 (Europe/Madrid).
 - **Target repository:** https://github.com/soyPeter/agentic-harness
 - **Location:** `docs/research/2026-11-refactor-class-test-change-plan.md`. Work packages and evidence remain here; the decision is recorded in [ADR-015](../adr/ADR-015-refactor-test-change-risk.md).

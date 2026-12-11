@@ -147,6 +147,30 @@ Then start a project from its repository root with
 - **Eval replay**: refused and allowed hook calls are captured, exported as fixtures the user commits, and replayed
   against an engine ([HOOKS.md](payload/owned/backbone/HOOKS.md#captured-calls-and-eval-replay-harnesspy-eval)).
 
+## Sandbox and model provider routes
+
+Unattended runs can go through the sandbox in `.devcontainer/harness-agent/`, where a second container limits the
+agent's outbound traffic to an allowlist ([ADR-003](docs/adr/ADR-003-sandbox-backends.md),
+[HOOKS.md](payload/owned/backbone/HOOKS.md#runner-harnesspy-run)). The policy for the model hosts on that list:
+
+- **First-party hosts by default.** Model traffic goes to the model provider's own hosts. The default allowlist holds
+  `api.anthropic.com` and `statsig.anthropic.com` for the model, and GitHub's hosts. A session that runs Codex needs
+  OpenAI's own host, `api.openai.com`. Only the user adds a host, in `HARNESS_FIREWALL_ALLOW` on the `egress` service
+  of `docker-compose.yml`.
+- **A router or marketplace host needs a recorded human decision.** Before a model router's or a marketplace's host
+  goes on the allowlist, a person decides it and the decision is written down, with a pinned list of the upstream
+  providers that route may use.
+- **Zero data retention is a contract term, not a control.** A ZDR flag says what a provider agreed to. The harness
+  can't check it, and it binds only the first hop, not the providers a router passes the prompt to.
+- **The policy controls routes, not what providers do with prompts.** It says which hosts model traffic may reach,
+  and nothing about what a provider keeps, logs or loses once it has a prompt.
+
+This is a written policy, and the harness doesn't check a host against it. A receipt shows the sandbox's
+`allowlist_hash`, so a changed list is visible; who decided the change is not. Outside the sandbox the harness limits
+no traffic: the agent CLI's own configuration chooses the model host. The policy is work package E1 of the
+[brokered credentials plan](docs/research/2026-11-brokered-credentials-egress-proxy-plan.md)'s appendix. The plan's
+proxy, its canary (E2) and its read checks (E3) are parked.
+
 ## Stack-neutral by design
 
 The harness assumes no language, framework or tool. The stack is decided in the design phase, in an ADR you accept;

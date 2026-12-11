@@ -677,7 +677,8 @@ class AgentsRunThePinnedEngine(Fixture):
                   "approval-check pulls.json origin/main..HEAD main", "approve 1.1",
                   "attest --range origin/main..HEAD", "catalog", "contract --json", "decisions --last 5",
                   "delivery-plan 1.1 --json", "doctor", "environment-check environment.json policies.json main",
-                  "escalate 1.1 --reason blocked", "escalations --json", "eval replay", "finish 1.1",
+                  "escalate 1.1 --kind product --reason blocked --recommended wait", "escalations --json",
+                  "eval replay", "finish 1.1",
                   "git pre-commit", "next 1.1 --json", "orca-digest", "questions 1.1", "receipt 1.1 --json",
                   "report --days 7", "repository-check secrets.json variables.json", "risk 1.1", "scan --quiet",
                   "signing-check HEAD true", "spec-check 1.1", "start 1.1", "state", "test-run", "trace 1.1 --json",
@@ -685,6 +686,7 @@ class AgentsRunThePinnedEngine(Fixture):
                   "linear import ENG-1 --task 1.1 --dry-run")
     REFUSED_RUNS = ("pin 9.9.8", "init --thin", "hook pre-tool-use", "write-reconcile", "run", "orca", "orca-nightly",
                     "snapshot", "linear", "intake request.json", "delivery-record 1.1 report.json",
+                    "park 1.1 --kind coordinator --reason stalled",
                     "ci-judge --range origin/main..HEAD", "ci-protect", "sandbox-approve", "accept-agent-config",
                     "switch 9.9.8", "status")
 
