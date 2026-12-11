@@ -3912,6 +3912,88 @@ def run_tests():
             "tail": output.strip().splitlines()[-15:]}
 
 
+# A short or unread pass is a failed round (8-WORKFLOW.md, Phase 3). Only what an honest pass on the smallest change
+# still has is asked for: an evidence line per criterion, and one look at the change. Report length, the number of
+# findings and the summary are not measured.
+NO_PATCH_OPTIONS = ("--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary", "-s",
+                    "--no-patch", "--quiet", "--raw", "--dirstat", "--compact-summary")
+PATCH_OPTIONS = ("-p", "-u", "--patch")
+
+
+def criteria_without_evidence(task, report):
+    """The spec's acceptance criteria whose entry in the judge's report has no evidence line."""
+    evidence = {str(item.get("id", "")).strip(): str(item.get("evidence") or "").strip()
+                for item in report.get("criteria") or [] if isinstance(item, dict)}
+    return [ac for ac, _ in spec_items(comment_free(read(spec_path(task))), "AC", task) if not evidence.get(ac)]
+
+
+def prints_change(words):
+    """Whether the words of a command are a git call that prints a change's lines: log with a patch option, or diff or
+    show unless an option leaves the lines out (names, counts, no output) and no patch option puts them back."""
+    subcommand = git_subcommand(words)
+    if subcommand not in ("diff", "show", "log"):
+        return False
+    options = {word.partition("=")[0] for word in words[git_options(words)[1] + 1:]}
+    if options.intersection(PATCH_OPTIONS):
+        return True
+    return subcommand != "log" and not options.intersection(NO_PATCH_OPTIONS)
+
+
+def looked_at_change(call, changed, cwd):
+    """Whether a transcript's tool call showed the agent the change: it ran, and is a Read or Grep of one of the
+    changed files (real paths), a Bash command that only reads files and names one, or one with a part that prints
+    the change's lines, whatever assignments and runners it starts with (GIT_PAGER=cat, timeout 60)."""
+    if call["outcome"] != "ran":
+        return False
+    if call["tool"] in ("Read", "Grep"):
+        named = call["input"].get("file_path" if call["tool"] == "Read" else "path")
+        return repository_file(str(named or "")) in changed
+    if call["tool"] != "Bash":
+        return False
+    command = str(call["input"].get("command") or "")
+    parts = (normal_parts(command, cwd) or ([], []))[0]
+    return bool(read_files(command, cwd) & changed) or any(prints_change(unwrapped(words)[1]) for words in parts)
+
+
+def unread_change(data, task):
+    """The task's changed files outside backbone/ (the receipt's CHANGED) when the agent's own transcript shows no look
+    at the change, else none. Its own transcript is the subagent's, or the session's for a session that plays the role
+    (hook_stop), without the subagent entries older Claude Code versions kept there: a subagent's look isn't the
+    role's. Only a whole transcript can show that, so none either for Codex and OpenCode (not Claude Code's format),
+    without a transcript file, for one longer than TRANSCRIPT_TAIL (the helpers read only the tail) and for one
+    without an assistant entry."""
+    session = data.get("session_transcript_path")
+    path = str(session or subagent_transcript(data) or "") if HOOK_SOURCE == "claude" else ""
+    try:
+        whole = os.path.isfile(path) and os.path.getsize(path) <= TRANSCRIPT_TAIL
+    except OSError:
+        whole = False
+    entries = transcript_entries(path, skip_sidechain=bool(session)) if whole else []
+    if not any(entry.get("type") == "assistant" for entry in entries):
+        return []
+    names = [name for name, _ in changed_since(receipt_base(task, read(spec_path(task))))
+             if not name.startswith("backbone/")]
+    changed = {real for real in map(repository_file, names) if real}
+    looked = any(looked_at_change(call, changed, data.get("cwd")) for call in transcript_calls(entries))
+    return [] if looked else names
+
+
+def refuse_thin_pass(reviewer, task, short, unread, **who):
+    """Logs a pass that is short (the criteria without an evidence line) or unread (the changed files) and tells the
+    session; the caller records nothing. reviewer: "judge" or "<lens> review". who: the event's agent and lens."""
+    lacks, fields = [], dict(who)
+    if short:
+        fields["short"] = short
+        lacks.append("its report has no evidence line for %s" % ", ".join(short))
+    if unread:
+        fields["unread"] = unread[:10]
+        lacks.append("its transcript shows no look at the change (%s): no git diff, git show or git log -p, and no "
+                     "read of a changed file" % first_names(unread))
+    log_event("verdict-refused", task=task, **fields)
+    emit({"systemMessage": "harness: the %s's pass for task %s was not recorded: %s. A short or unread pass is a "
+                           "failed round: run the %s again." % (reviewer, task, "; ".join(lacks), reviewer)})
+
+
 # --------------------------------------------------------------------------- model families and usage limits
 # HARNESS_AGENT_FAMILIES says which model family each agent CLI runs. A judge or review round that ended at its
 # model's usage limit may run again on another family: never on the one that built the change, and never on one the
@@ -4067,6 +4149,10 @@ def record_verdict(data, kind):
                 log_event("verdict-refused", agent=agent_name, task=task, untracked=untracked[:10])
                 emit({"systemMessage": "harness: the judge's pass for task %s was not recorded: %s. Then run the "
                                        "judge again." % (task, untracked_refusal(untracked))})
+                return
+            short, unread = criteria_without_evidence(task, report), unread_change(data, task)
+            if short or unread:
+                refuse_thin_pass("judge", task, short, unread, agent=agent_name)
                 return
         fingerprint = code_fingerprint()
         if verdict == "pass":
@@ -8682,7 +8768,9 @@ def hook_stop(data):
         # A session that plays one role (HARNESS_ROLE) ends like that role's subagent would: the griller's and
         # judge's verdicts are recorded; the coordinator, not the role, owns the Definition of Done.
         if role in ROLE_RECORDERS:
-            ROLE_RECORDERS[role](data)
+            # The role's own transcript is the session's: the recorder reads it to see that the role looked at the
+            # change (unread_change).
+            ROLE_RECORDERS[role](dict(data, session_transcript_path=data.get("transcript_path")))
         return
     values = conf()
     mode = values["HARNESS_STOP_MODE"]
@@ -14501,6 +14589,10 @@ def record_review(data):
             log_event("verdict-refused", agent="reviewer", lens=lens, task=task, untracked=untracked[:10])
             emit({"systemMessage": "harness: the %s review's pass for task %s was not recorded: %s. Then run the %s "
                                    "review again." % (lens, task, untracked_refusal(untracked), lens)})
+            return
+        unread = unread_change(data, task)
+        if unread:
+            refuse_thin_pass("%s review" % lens, task, [], unread, agent="reviewer", lens=lens)
             return
     history = verdict_history(task, "review")
     ran = ran_on()

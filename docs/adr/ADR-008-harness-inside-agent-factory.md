@@ -486,6 +486,7 @@ The independent judge and the three review lenses stay mandatory before delivery
 1. Confirm each finding against the code before fixing it. Record disproved findings next to confirmed ones.
 2. A judge pass still leaves deploy risk open. The person who merges reads the review notes and the receipt's "Not verified" list first.
 3. Treat a short or unread review as a failed round. Guidance until the recorder enforces it.
+   Note (2026-12-08): the recorder now enforces it. It does not record a pass that is short (the judge's report gives a criterion no evidence line) or unread (the judge's or a lens's own transcript shows no `git diff` and no read of a changed file), logs a `verdict-refused` event, and says to run the round again. The unread check needs Claude Code's transcript, so for Codex and OpenCode it stays guidance.
 4. If the named judge is out of usage, run the same round with another installed model family. Guidance until the launcher does this itself. Note of 2026-12-08: the launcher now does this. The Orca coordinator runs a judge or reviewer worker's round again on another installed family, and `next` names the families for sessions it does not launch. A fallback is never the family that built the change and never a family `HARNESS_AGENT_FAMILIES` does not name; with none, the task is escalated.
 5. Keep the judge brief unsteered: the spec, the git range of the change, and how the product is used. Leave earlier findings and any request for approval out of it.
 
