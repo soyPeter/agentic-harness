@@ -57,7 +57,7 @@ Whether to run WP0. It is read only and takes minutes, but someone with access t
 
 ## Addendum 2026-12-11: Uber Vibe as a reference design
 
-- **Status:** Proposed, evidence only. It changes none of the options, work packages or the decision above. It is not permission to change code.
+- **Status:** Proposed, evidence only. Updated 11 Dec 2026: Pedro decided that the requester field is part of option A. It still changes no code and is not permission to change code.
 - **Source:** Uber Engineering, "From Prompt to Solution: The Platform Behind 30,000 AI-Built Apps at Uber" (https://www.uber.com/us/en/blog/ai-vibe-coding/, 10 Dec 2026, read in full on 2026-12-11). KB note: `60-AI/Research/ai-Uber-Vibe-Internal-App-Platform-MCP-Gateway-2026-12.md` (branch `soyPeter/uber-vibe-platform-note-2026-12-11`). Uber's figures are self-reported. It published no code.
 
 ### What Uber does
@@ -77,7 +77,7 @@ Whether to run WP0. It is read only and takes minutes, but someone with access t
 
 - **Difference.** The harness holds one standing personal key. Uber holds none. This is the gap the plan's options A, B and C already address, so the Uber post only supports the direction of B (own identity) or A (smaller key).
 - **Gap with evidence.** The `outward` events for `linear-comment`, `linear-state`, `push`, `pr-create` and `issue-create` log the task and `via`, not who asked (field list near line 10085 of `harness.py`). The requester is in the task's `## Source` section, so it can be joined by task id. Under option A the comment author in Linear is the key owner, and the comment body names only the task. Someone reading Linear alone cannot see who asked.
-- **Proposed addition to WP2, only if option A is chosen:** put the requester (sender and door, from the `## Source` section) in the receipt comment body, and add it to the `outward` field list. Test that a task with no `## Source` section still posts, with the requester shown as unknown. Low priority.
+- **Decided part of option A (Pedro, 11 Dec 2026):** if option A is chosen, WP2 also puts the requester (sender and door, from the `## Source` section) in the receipt comment body, and add it to the `outward` field list. Test that a task with no `## Source` section still posts, with the requester shown as unknown.
 
 ### Not adopted
 
