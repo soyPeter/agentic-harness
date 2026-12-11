@@ -174,6 +174,26 @@
   now say that 0.32.0 implemented them (#101); ADR-011 and ADR-017 stay Proposed. The README's Signals bullet says an
   issue-tracker ticket instead of naming one, and its documentation table no longer lists the `triple` pack; the pack
   and its page are unchanged. No behaviour changed.
+- **A red check that is the runner's fault goes to the user with an action, not into a fix task.** On 7 Dec 2026
+  GitHub cancelled three macOS jobs of `self-test` on `main` for lack of a runner (run 47914388394). A deliverer would
+  have reported them as a red check owned by the implementer, and `next` would have asked for a fix task.
+  - **The settings.** `HARNESS_CI_RUNNER_RERUN`, `HARNESS_CI_RUNNER_WAIT` and `HARNESS_CI_RUNNER_INSPECT`: user-only
+    regexes, empty by default. With them empty nothing changes. `doctor` reports one that isn't a valid regex or that
+    matches the empty text, and such a value matches nothing.
+  - **The deliverer.** Each `ci-failed` finding now quotes the log lines it was read from in `log`, at most 20. For a
+    job that never started, which has no log, it quotes the job's record and its annotations. It doesn't decide whose
+    fault a failure is, and it still never reruns a job.
+  - **next.** `delivery-failed` matches each recorded finding's `issue` and `log` against the patterns, for the
+    deliverer's report and for a `delivery-record` alike. A finding that matches gets `runner_fault` (`inspect`, `wait`
+    or `rerun`; the most cautious that matches) and `recommended` (the action) as its first keys, and its `owner`
+    becomes `user`; `owners` and `needed` follow. The recorded event isn't changed, so a pattern added later applies to
+    a failure already logged. A mark the deliverer wrote itself is dropped.
+  - **Escalations.** `run` and the Orca coordinator park a task whose first finding is a runner fault with the class
+    `tool_timeout` instead of `failed_test`, with the action in `needed`. Nothing reruns CI: the rerun is the user's.
+  - **Limits.** The match is on text the deliverer quoted, so a pattern should be specific to the runner's own
+    messages: a failing test that prints the same words would be routed to the user, who sees it fail again on the
+    rerun. After the user's rerun passes, the deliverer has to run again to record the green checks.
+  - **Tests.** New `tests/test-runner-faults.py`.
 - **A judge or review round that ends at a usage limit runs again on another model family.** Until now the operator
   had to notice that the named judge was out of usage and rerun the round by hand (PR #99's rule in `8-WORKFLOW.md`).
   - **Families.** The new user-only setting `HARNESS_AGENT_FAMILIES` (default `claude=anthropic codex=openai`) says
