@@ -65,3 +65,12 @@ The harness relies on roles following written rules exactly. That is good for th
 ## Decisions needed (human)
 
 Resolved on 2026-11-10. See [Decisions (2026-11-10)](#decisions-2026-11-10).
+
+## Refinement 2026-11-29 (Proposed, not implemented)
+
+Source: [Uber, How Uber Evals 1 Million Agent Skill Invocations a Month](https://www.uber.com/us/en/blog/optimizing-ubers-agent-skills/), read in full; KB note `plt-SDD-Uber-Skill-Evals-Ablation-2026-11`. Uber's figures are its own claims and set no threshold here.
+
+- **WP1 noise band.** Run the baseline set twice on the same model and configuration and record the per-measure spread. WP4 reports a difference only when it falls outside that band; otherwise it records "no signal". Acceptance: the WP1 table has a noise-band column.
+- **WP4 optional ablation.** For a rule block the checklist flags, replay the same tasks with and without it and let a blind judge (or the maintainer) pick the better run. The result is a review input; a person still decides each edit, and protected rules (human merge, spec approval, judge gate, risk escalation, secrets) are never ablated.
+- **Cost.** Two baseline runs roughly double WP1's token cost. Pending decision for Pedro: accept the extra run, or keep a single baseline and state that differences may be noise.
+- Rollback: drop these two bullets from the plan; nothing else depends on them.

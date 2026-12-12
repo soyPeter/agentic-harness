@@ -1,7 +1,7 @@
 # Proposed plan: a refactor change that edits tests is not low-risk
 
 - **Status:** Proposed. Not accepted, not implemented, and not permission to change any gate, hook or test.
-- **Date:** 2026-11-12 (Europe/Madrid).
+- **Date:** 2026-11-12 (Europe/Madrid); evidence added 2026-11-26.
 - **Target repository:** https://github.com/soyPeter/agentic-harness
 - **Location:** `docs/research/2026-11-refactor-class-test-change-plan.md`. Work packages and evidence remain here; the decision is recorded in [ADR-015](../adr/ADR-015-refactor-test-change-risk.md).
 - **Decision authority (proposed role, unassigned):** repository maintainer. PR merge stays with the user as today.
@@ -18,6 +18,12 @@ ADR-002 defines `refactor` as "rename/extract with no behaviour change", and pol
 Matteo Vaccari, ["Tests as data"](https://martinfowler.com/articles/tests-as-data.html), martinfowler.com, 11 Nov 2026. He interviewed 26 developers who use coding agents heavily. They said they no longer trust their tests, because the AI refactors the tests together with the code. His table of expected file changes per task type says that a refactoring changes production code and does not change test data or the test runner. He suggests a CI check that verifies which files changed for the task type, and says hooks alone are not bullet-proof.
 
 This is one practitioner's article with a small interview sample. It supports the rule as cheap and sensible. It does not show that the rule improves outcomes.
+
+### Second external source (primary, added 26 Nov 2026)
+
+Anthropic (Lance Martin et al.), ["Migrating our Messages API to Rust"](https://www.anthropic.com/research/migrating-api-to-rust), 25 Nov 2026, read on 26 Nov 2026 (one short outer-loop passage missing from the fetch). Claude ported the service and its ~700 integration tests together. When the team audited the ported tests they found more than 100 weakened assertions, so a "pass" could mean the test had been changed to let wrong code through. The post also describes an agent whose shortcut satisfied the local verifier and was rejected at human PR review, and turns reviewer corrections into rules, tests, lints and a merge check rather than unattended rewrites.
+
+This is a vendor case study of a language migration, not a refactor measured in this harness. It supports the same mechanism as Vaccari (agent-edited tests stop being an independent oracle) with a concrete count from one large codebase. It does not show that option B reduces that risk, and its numbers are self-reported. KB note: `60-AI/Research/ai-Anthropic-Rust-Migration-Production-Verifier-2026-11.md`.
 
 ### Harness today (code read on 12 Nov 2026 at `dd2f9e9`, nothing run)
 

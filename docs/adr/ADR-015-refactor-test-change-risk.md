@@ -14,7 +14,7 @@ code-read gap at `dd2f9e9`: `class_mismatch()` checks docs changes but has no co
 That is a dated read, not runtime qualification or evidence about current projects' configured risk paths.
 
 Tester fingerprints protect acceptance tests within a task when enabled; they do not establish that ordinary
-tests in a later refactor stayed unchanged. The source article is motivation, not measured benefit for this harness.
+tests in a later refactor stayed unchanged. The source articles (Vaccari, 11 Nov 2026; Anthropic's Rust migration post, 25 Nov 2026, which reports more than 100 weakened assertions found when auditing agent-ported tests) are motivation, not measured benefit for this harness.
 
 ## Decision
 Propose option B: a refactor that changes a configured test path is not eligible for low-risk policy approval.
