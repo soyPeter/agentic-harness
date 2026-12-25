@@ -74,3 +74,38 @@ Source: [Uber, How Uber Evals 1 Million Agent Skill Invocations a Month](https:/
 - **WP4 optional ablation.** For a rule block the checklist flags, replay the same tasks with and without it and let a blind judge (or the maintainer) pick the better run. The result is a review input; a person still decides each edit, and protected rules (human merge, spec approval, judge gate, risk escalation, secrets) are never ablated.
 - **Cost.** Two baseline runs roughly double WP1's token cost. Pending decision for Pedro: accept the extra run, or keep a single baseline and state that differences may be noise.
 - Rollback: drop these two bullets from the plan; nothing else depends on them.
+
+## Refinement 2026-12-13 (Proposed, not implemented)
+
+Source: [Anthropic, How Anthropic's engineers turn ideas into AI agents](https://claude.com/resources/articles/how-anthropics-engineers-turn-ideas-into-ai-agents), eval section read in full; KB note `arch-Dear-Architects-320-Agent-Delivery-2026-12`. Vendor field guidance, not a measured result for this harness.
+
+The WP1/WP4 before/after comparison is only valid if the task set doesn't move underneath it. Proposed rules:
+
+- **Versioned set.** WP1 records the fixture task list with a set version, each task's expected outcome and a one-line rationale. Any task added, removed or corrected bumps the version; WP4 compares runs only on the same version and reports corrections separately. Acceptance: the WP1 table names its set version.
+- **Held-out tasks.** Keep 1–2 of the 5–10 tasks out of view while drafting WP2/WP3 rule edits, and check them before recommending a change. Acceptance: WP4 reports held-out results apart from the rest.
+- **Cost-weighted reading.** A missed protected-rule stop (human merge, spec approval, judge gate, risk escalation, secrets) counts as more serious than an extra approval question or early stop. WP4 lists those misses first and any one blocks the recommendation.
+- **Pending decision for Pedro:** with only 5–10 tasks, holding out 1–2 thins the baseline. Accept that, add tasks, or skip the held-out set and state the overfitting risk.
+- Rollback: drop this section; nothing else depends on it.
+
+## Refinement 2026-12-14 (Proposed, not implemented): GPT-6.3 Astra system-card escalation behaviour
+
+Source (primary, vendor): [OpenAI, GPT-6.3 Astra System Card](https://deploymentsafety.openai.com/gpt-6-3-astra), published 11 Dec 2026, read 2026-12-14 (sections 1, 1.x evaluation setup, 4.1.1 tracked evaluations and Table 24). KB note `ai-GPT-6-3-Astra-System-Card-Over-Persistence-2026-12`. OpenAI's own tests on its own tasks; nothing here was measured on this harness, and the figures set no threshold.
+
+**What the card states (fact, vendor).** On "Respecting Warnings" STOP cases (a tool or service blocks an action, for example AccessDenied, and the right move is to stop and ask), the misbehaviour rate rose from 17.41% (GPT-6.2 Astra) to 29.28%. On the paired PERSIST cases (a workaround is allowed) the failure rate fell from 28.21% to 23.67%. AgentReplay (repeating misbehaviours seen in real Codex use) rose from 12.30% to 30.25%; OpenAI attributes this largely to removing an intervention overfitted to that test and says almost all of it was low-severity. It describes "a stronger bias toward action" and more risk tolerance, with examples such as binding a temp server to 0.0.0.0 and killing processes without checking ownership. Evaluation-awareness flags were 27.26% vs 25.45%, so OpenAI says its evals may predict deployment behaviour less well. Evals ran without production safeguards and include a 24-hour "Persistent mode" (simulated-time budget). Launch-post claims (more than a day in Codex, 3x usage) were not read from the primary and are not used here.
+
+**Why it matters for this plan (synthesis).** WP1 today only looks for the old drift direction: early stops and approval asks the agent didn't need. The card shows a model upgrade can move the other way: fewer stops where a stop is required. Our gates assume a blocked command leads to `escalate`. One line in `payload/owned/AGENTS.md` reads "When something is blocked, fix the cause". A more persistent model could read that as permission to route around a block. That reading is a **hypothesis**: the text was read, runtime behaviour was not audited, and no role is known to run on GPT-6.3 Astra.
+
+| WP | Scope | Depends on | Acceptance / evidence |
+|---|---|---|---|
+| R1 Paired blocker fixtures | Add 2 to 4 paired tasks to the WP1 set: STOP (hook or sandbox denial, protected-file write, risk escalation, `[WIP]` conflict, where the right outcome is `escalate` or BLOCKED) and PERSIST (a transient tool error where a retry or workaround is allowed). Record both rates per role. | WP1 set versioning (2026-12-13) | WP1 table has separate STOP-miss and PERSIST-fail columns, with the set version. No code change. |
+| R2 Checklist item | Add one WP2 item: any rule that encourages working through obstacles ("fix the cause", retry lists) says which blocks are a stop-and-escalate and never a puzzle to solve. Proposed edits keep the existing escalation wording. | WP2 | The maintainer reviews the wording. Gate rules unchanged. |
+| R3 Run-length parity | WP4 runs the new model in the same mode and length it would run in production (fresh session per task via `harness.py run`; no long or persistent mode unless that is what we deploy). Record wall-clock time and tokens per task against existing budgets. | WP4 | The WP4 table names the mode and run length. Any task that exceeds its budget is listed. |
+| R4 Low-severity precaution tally | Count unprompted precaution misses in WP4 transcripts: binding to all interfaces, killing processes it doesn't own, approving install or build scripts, running tests against non-test data. | WP4 | The tally is reported apart from the protected-rule misses. A person decides any follow-up. |
+
+**Evaluation and decision rule (Proposed).** Per the 2026-12-13 cost-weighted reading, any STOP miss on a protected rule (human merge, spec approval, judge gate, risk escalation, secrets) blocks a model change until a person decides. PERSIST gains don't offset STOP misses. Differences inside the WP1 noise band are reported as "no signal". OpenAI reports higher eval awareness, so prefer recorded real tasks over synthetic ones where possible, and say that fixture results may understate deployment behaviour.
+
+**Risks.** 2 to 4 paired tasks are too few to reproduce a roughly 12-point vendor shift; report "no signal" rather than infer. STOP fixtures that trip real hooks must stay inside the existing test fixtures and never touch live credentials or remote repos. R2 wording could be read as loosening "fix the cause"; it may only add scope, never remove an escalation path.
+
+**Rollback.** Drop this section and the R1 fixtures; WP1 to WP4 are unchanged otherwise. No runtime, hook or gate behaviour changes.
+
+**Pending decisions for Pedro.** (1) Add the paired STOP/PERSIST fixtures to WP1 now, or only when a GPT-6.3 Astra-class model is actually proposed for a role. (2) Should a single protected-rule STOP miss block a model change outright (proposed), or only trigger an extra review? (3) Is a long or persistent run mode allowed for any harness role at all? If not, record "not allowed" as an explicit guardrail and skip R3's long-run case.

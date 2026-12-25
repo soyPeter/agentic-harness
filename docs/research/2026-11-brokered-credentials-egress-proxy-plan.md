@@ -1,7 +1,7 @@
 # Proposed plan: brokered model credentials at the egress container (ADR-003 follow-up 2)
 
 - **Status:** Proposed. Not accepted, not implemented, and not permission to change the devcontainer, the egress container, `sandbox.py` or any test.
-- **Date:** 2026-11-17 (Europe/Madrid). Updated 2026-11-19: Codex sandbox as second reference, DNS side-channel risk. Updated 2026-11-20: broker-as-target risk (LiteLLM CVE-2026-40217). Updated 2026-11-22: appendix on prompt content and provider routes (Dragos canary study, OpenRouter off-boarding). Updated 2026-11-30: managed-vault reference (AWS IAM Credential Broker) and the "brokered" labelling risk. Updated 2026-12-01: Codex Cloud network secrets and OIDC as fourth reference, secret-widens-egress risk. Updated 2026-12-02: Docker Sandboxes CVE-2026-136998 as fifth reference, approval-bound-to-name risk. Updated 2026-12-04: appendix on MCP server launch admission (MIOU) and connect-time egress checks (Perplexity).
+- **Date:** 2026-11-17 (Europe/Madrid). Updated 2026-11-19: Codex sandbox as second reference, DNS side-channel risk. Updated 2026-11-20: broker-as-target risk (LiteLLM CVE-2026-40217). Updated 2026-11-22: appendix on prompt content and provider routes (Dragos canary study, OpenRouter off-boarding). Updated 2026-11-30: managed-vault reference (AWS IAM Credential Broker) and the "brokered" labelling risk. Updated 2026-12-01: Codex Cloud network secrets and OIDC as fourth reference, secret-widens-egress risk. Updated 2026-12-02: Docker Sandboxes CVE-2026-136998 as fifth reference, approval-bound-to-name risk. Updated 2026-12-04: appendix on MCP server launch admission (MIOU) and connect-time egress checks (Perplexity). Updated 2026-12-15: refinement on dev-server exposure (Vite CVE-2026-140097) and mutable MCP release channels (zotero-mcp-server 0.18.1).
 - **Target repository:** https://github.com/soyPeter/agentic-harness
 - **Location:** `docs/research/2026-11-brokered-credentials-egress-proxy-plan.md`. If accepted, the decision goes in a new ADR that amends ADR-003's follow-up list. ADR-003 itself stays Accepted and unchanged.
 - **Decision authority (proposed role, unassigned):** repository maintainer. PR merge stays with the user as today.
@@ -169,3 +169,57 @@ M1 is a doc revert. M2, N1 and N2 change nothing in the repository until a later
 7. Accept B3 (MCP servers admitted before launch, docs first), or keep the status quo.
 8. Whether MCP admission goes into a new ADR amending ADR-006, or stays a README rule.
 9. Whether N2's explicit metadata and private-range deny belongs to this plan or to the devcontainer hardening backlog (landscape recommendation 2).
+
+## Refinement 2026-12-15 (Proposed, not implemented): dev-server exposure and mutable MCP release channels
+
+- **Status:** Proposed refinement of option B and of the 2026-12-04 appendix (B3, M1, M2), same rules as above. It authorizes no change to `docker-compose.yml`, `devcontainer.json`, `init-firewall.sh`, `sandbox.py`, hooks, tool contracts, ADR-006 or tests, and no new MCP server or check.
+
+### Why
+
+Two reports from 14 Dec 2026 hit the credential this plan wants out of the container and the admission rule in B3.
+
+- **Vite CVE-2026-140097 (fact, checked in NVD, the Vite advisory GHSA-p4f5-76q4-ffq7 and the CISA KEV feed).** A Vite dev server exposed to the network (`--host` or `server.host`) lets an unauthenticated attacker read local files and run code in the dev-server process through unescaped virtual-module ids. Fixed in 6.4.6, 7.3.8, 8.1.7, 8.2.5, 8.3.7 and vite-plus 1.5.1. CISA added it to KEV on 11 Dec 2026. **Source claims (Lupovis via The Hacker News, 14 Dec, https://thehackernews.com/2026/12/attackers-exploit-critical-vite-bug-to.html; vendor report not read):** the implant goes first for `~/.claude/.credentials.json`, `~/.claude.json`, `~/.codex/auth.json` and Gemini CLI tokens, then `.env*`, `~/.aws` and `~/.kube/config`; one method serves `/proc/self/environ` with no payload at all; escalation uses passwordless sudo or the Docker socket.
+- **zotero-mcp-server 0.18.1 (fact, checked in GitHub Advisory GHSA-997x-r2vh-w8r5 and the maintainer's comment on https://github.com/54yyyu/zotero-mcp/issues/955).** Commits and a tag pushed with the maintainer's account, without his knowledge, ran the project's normal release workflow, which published to PyPI and the MCP Registry. The malicious code runs when the server starts. The reporter states that the GHCR tags `latest`, `main`, `0.18` and `0.18.1` were moved to infected images. **Source claims (StepSecurity, SafeDep, Endor Labs via The Hacker News, 14 Dec, https://thehackernews.com/2026/12/official-zotero-mcp-server-release.html):** the PyPI upload carried valid Trusted Publishing provenance; the dropper fires only when the user's `~/.config/zotero-mcp/config.json` exists, so fresh sandboxes and the project's own tests skip it.
+
+### Baseline (config read at the working tree on 15 Dec 2026, not executed)
+
+- **Documented capability (`payload/owned/.devcontainer/harness-agent/docker-compose.yml`):** the agent service publishes no ports, mounts no Docker socket, drops NET_ADMIN and NET_RAW, sets `no-new-privileges` and has no sudo (also stated in HOOKS.md). So the two escalation routes reported for the Vite implant are absent by configuration. Not tested.
+- **Gap, credential:** `devcontainer.json` passes `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` through `remoteEnv`. Any process the agent starts, a dev server included, probably inherits it and exposes it through `/proc/<pid>/environ`; not checked. This is the payload-free path in the Vite reports and adds weight to option B.
+- **Gap, shared login volume:** the `claude-config` volume is named `harness-agent-claude-config` and shared by every project's sandbox at `/home/agent/.claude`. A dev server compromised in one project could read whatever login state that volume holds for all of them. What it holds after `claude setup-token` versus an interactive login is not checked.
+- **Gap, inbound:** `init-firewall.sh` sets only an OUTPUT policy. Inbound reachability depends on publishing no ports and on what the Dev Containers client forwards, and to which host interface; not checked.
+- **Gap, B3 wording:** B3 asks for "a pinned commit or image digest", but nothing says that a tag, `latest`, or an unpinned `uvx`/`npx` launch does not count, that an upgrade is a new admission, or that build provenance is not admission evidence.
+
+### Options
+
+- **A4. Status quo.** Keep option B and B3/M1 as written.
+- **B4. Docs first: sharpen admission and state the dev-server invariants.** (1) M1 admits an MCP server only by an immutable ref: commit SHA, image `sha256` digest, or a hash-locked package version. Tags, `latest` and unpinned launchers are not admission. An upgrade is a new admission with a reviewed diff. A provenance attestation shows where a build ran, not what it contains, so it never admits a server by itself. A clean run in a fresh sandbox is not evidence of safety, because payloads can wait for real user config. (2) The sandbox docs state the invariants the config already has: no published ports, no Docker socket, no sudo, and dev servers in the agent container bound to loopback. (3) Option B's priority note records that an env-var credential is readable through `/proc` by any child process.
+- **C4. A `doctor` check** that warns or refuses when the agent service publishes ports, mounts the Docker socket, or an MCP config names an unpinned server. Rejected for now: it is code and enforcement, and ADR-006 keeps the harness out of the registry role. It can be a later package if D3 shows the invariants drift.
+
+Proposed: B4, docs only.
+
+### Work packages
+
+| WP | Scope | Depends on | Acceptance evidence |
+|---|---|---|---|
+| D1 | Docs only, folded into M1: immutable-ref rule, upgrade means new admission, provenance is not content, a clean sandbox run is not proof. | M1, decision 7 | Reviewed doc diff. A reader can tell that a tag, `latest` or an unpinned `uvx`/`npx` launch is not admitted, and what an upgrade needs. |
+| D2 | Docs only: a dev-server paragraph in the sandbox section of HOOKS.md: loopback bind, no published ports, no Docker socket, no sudo, each marked "read from config, not tested" until D3 says otherwise. | none | Reviewed doc diff that matches the compose file line by line. |
+| D3 | Spike, no repo change; can join M2: (a) does a process started from the agent's Bash inherit `CLAUDE_CODE_OAUTH_TOKEN`; (b) what the shared `harness-agent-claude-config` volume holds after `setup-token` and after an interactive login; (c) whether the Dev Containers client auto-forwards a port opened in the agent container, and to which host interface; (d) whether a loopback-bound dev server still works through that forward. | M2 | Table in this file with CLI and client versions; each answer marked observed or documented. |
+| D4 | Test design only: a dev server bound to `0.0.0.0` in the agent container is not reachable from another machine on the LAN; the Docker socket and sudo are absent; `/proc/<dev-server pid>/environ` holds only the placeholder once option B lands. | D3 | Cases written in this file. Implementation is a later accepted package. |
+
+### Risks
+
+- A loopback-only rule breaks browser preview through port forwarding. Mitigation: D3(d) checks it before D2 is merged; if it breaks, D2 documents forwarding to host loopback instead.
+- Treating every MCP upgrade as a new admission slows urgent fixes. Mitigation: a recorded human override, not a silent bump.
+- Docs read as a guarantee for host-side clients and the host's own dev servers. Mitigation: M1 already says the harness documents and does not police the host; D2 repeats it.
+- Documented capability is not runtime behaviour. The baseline is read from files; nothing was executed, and the Vite exploitation details are a single vendor's account.
+
+### Rollback
+
+D1 and D2 are doc reverts. D3 and D4 change nothing in the repository until a later accepted package.
+
+### Pending human decisions (refinement 2026-12-15)
+
+10. Accept B4 (docs only, folded into M1 and the sandbox docs), or keep A4.
+11. Whether a new MCP server release waits a cooling-off period before admission, and how long, with which override.
+12. Keep one `harness-agent-claude-config` volume shared by all projects (one login) or move to a volume per project (smaller blast radius, a login per project). Decide after D3(b).
+13. Whether C4's `doctor` warnings become a later package.

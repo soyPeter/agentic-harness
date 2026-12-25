@@ -177,3 +177,20 @@ A minimal PR can be docs plus a reusable fixture/report when no runtime gap exis
 - [Swizec source](https://x.com/swizec/status/2119134750032253406) → [full three-stage review essay](https://swizec.com/blog/how-do-we-auto-approve-and-merge-60p-of-prs): 60% auto-merge is aspiration, about 16% author-reported current result. Useful distinction between direction, implementation and actual usefulness; no adoption of automerge, skipped reviews or delayed mandatory tests.
 
 The private KB companion is `20-Platform/Research/SDD/plt-SDD-Evals-Verifiers-Review-2026-11.md`; it stays in the KB repository. This extension introduces no repository implementation, runtime execution, agent launch, issue/PR creation or policy activation.
+
+## Refinement 2026-12-15 (Proposed, not implemented): review-judge controls from the repository's own fixed bugs
+
+- **Status:** Proposed addition to P2-V only. It authorizes no evaluator, fixture, run, tool adoption or policy activation. Human merge, the independent JUDGE and the existing gates are unchanged.
+- **Source (documented capability, not run):** Claude Code `/eval-builder` docs, read in full on 15 Dec 2026 (https://code.claude.com/docs/en/eval-builder; public beta; listed in the CLI 2.1.347 changelog on 14 Dec; vendor announcement https://x.com/ClaudeDevs/status/2132635379463537078). It builds a review eval from pull requests that introduced a bug later fixed or reverted, each confirmed by a person, plus similar healthy PRs as benign controls. It reviews each PR as merged, three times by default, and reports recall over known findings (caught when more than half the runs rate it important) and noise per review of a healthy PR. Vendor guidance: at least 20 bug PRs and as many healthy ones, about a third held out with totals only, two identical baseline runs to see variance, auto-updates off and model and set fixed. Requires a Claude subscription, telemetry on and a full clone.
+- **What is new for this plan:** the sections above already ask for both label supports, held-out sets, repeated trials and requalification on grader change. The new part is a cheap source of real positives: the project's own fix and revert history, labelled by a person, which reduces reliance on synthetic gold.
+
+| Option | Assessment |
+| --- | --- |
+| A. Keep adjudicated and synthetic controls only | No new work; positives stay scarce and synthetic. |
+| B. Allow P2-V to draw review-judge controls from fix/revert history, confirmed by a person, with matched healthy PRs, scored as missed known defects and comments on healthy PRs | **Proposed.** Tool-neutral; fits the existing report contract. |
+| C. Adopt `/eval-builder` as the harness evaluator | Not proposed: one vendor, beta, subscription and telemetry requirements, and it grades that vendor's `/code-review`, not the harness JUDGE. It would break portability. |
+
+- **Acceptance / evidence:** the P2-V report labels each control by source (history or synthetic) and gives per-source missed defects and healthy-PR comment counts. The vendor's 20 / three-run / majority numbers are illustrations, not thresholds, as with the other imported numbers above.
+- **Risks:** survivorship (only bugs found and fixed get labels); leakage if the reviewer can see the later fix, so review at the merge-time snapshot without later history; private code in fixtures stays in the project repository under the existing data rule; a short history gives "insufficient evidence", not approval.
+- **Rollback:** drop this section; P2-V is otherwise unchanged.
+- **Pending human decisions:** (1) allow history-derived controls in P2-V or not; (2) which history is in scope: this public harness repository first, product repositories only with data-handling approval.
